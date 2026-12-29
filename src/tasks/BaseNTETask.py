@@ -231,10 +231,14 @@ class BaseNTETask(
                 return False
             interval = -1
 
+        from src.cloud_input import GeForceNowBrowserInteraction
+
+        is_gfn = isinstance(self.executor.interaction, GeForceNowBrowserInteraction)
+        has_target = isinstance(x, (Box, list)) or (x, y) != (-1, -1)
         if move is None:
-            move = self.DEFAULT_MOVE
+            move = True if (is_gfn and has_target) else self.DEFAULT_MOVE
         if move_back is None:
-            move_back = move
+            move_back = False if is_gfn else move
         return super().click(
             x, y, move_back=move_back, name=name, interval=interval, move=move,
             down_time=down_time, after_sleep=after_sleep, key=key,
@@ -323,11 +327,19 @@ class BaseNTETask(
             return func()
 
     def move_mouse_relative(self, dx, dy):
+        from src.cloud_input import GeForceNowBrowserInteraction
         from src.interaction.NTEInteraction import NTEInteraction
 
         if isinstance(self.executor.interaction, NTEInteraction):
             self.bring_to_front(after_sleep=1)
             return self.executor.interaction.move_mouse_relative(dx, dy)
+        if isinstance(self.executor.interaction, GeForceNowBrowserInteraction):
+            from src import gfn_mouse
+
+            capture = self.executor.interaction.capture
+            if not gfn_mouse.driver.foreground(capture.hwnd):
+                raise RuntimeError("GFN browser is not foreground")
+            return gfn_mouse.driver.move_relative(dx, dy)
 
     def get_char_box(self, index: int):
         box = self.get_box_by_name(f"box_char_{index + 1}")

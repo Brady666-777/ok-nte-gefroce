@@ -2107,3 +2107,51 @@ msgstr "Subtracts stamina already spent today from the target and rounds up the 
 
 msgid "仅在今日已消耗体力与当前体力合计不足180时使用体力药, 最多按补足180计算用量。"
 msgstr "Uses stamina potions only if your current stamina plus what you’ve spent today totals less than 180. The number of potions is based on the shortfall up to 180, even if your target is higher."
+
+msgid "Cloud Game"
+msgstr "Cloud Game"
+
+msgid "Enable Cloud Game"
+msgstr "Enable Cloud Game"
+
+msgid "Cloud Platform"
+msgstr "Cloud Platform"
+
+msgid "Cloud Game Language"
+msgstr "Cloud Game Language"
+
+msgid "Screen Resolution"
+msgstr "Screen Resolution"
+
+msgid "Hide System Cursor"
+msgstr "Hide System Cursor"
+
+msgid "Perfect World Cloud"
+msgstr "Perfect World Cloud"
+
+msgid "GeForce NOW"
+msgstr "GeForce NOW"
+
+msgid "Simplified Chinese"
+msgstr "Simplified Chinese"
+
+msgid "Traditional Chinese"
+msgstr "Traditional Chinese"
+
+msgid "English"
+msgstr "English"
+
+msgid "Turn off to remove the browser from the device list. Restart ok-nte to apply."
+msgstr "Turn off to remove the browser from the device list. Restart ok-nte to apply."
+
+msgid "Cloud gaming service to open in the browser. Restart ok-nte to apply."
+msgstr "Cloud gaming service to open in the browser. Restart ok-nte to apply."
+
+msgid "In-game UI language used in the cloud game."
+msgstr "In-game UI language used in the cloud game."
+
+msgid "Initial browser viewport size. Restart ok-nte to apply."
+msgstr "Initial browser viewport size. Restart ok-nte to apply."
+
+msgid "Hide the system cursor while the GeForce NOW stream is active."
+msgstr "Hide the system cursor while the GeForce NOW stream is active."

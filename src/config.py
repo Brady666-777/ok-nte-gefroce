@@ -66,6 +66,37 @@ cursor_sync_config_option = ConfigOption(
     description=("后台运行时，在 NTE 将鼠标移动到屏幕中心后，自动恢复鼠标位置。"),
 )
 background_audio_routing_config_option = create_background_audio_routing_config_option()
+cloud_config_option = ConfigOption(
+    "Cloud Game",
+    {
+        "Enable Cloud Game": True,
+        "Cloud Platform": "Perfect World Cloud",
+        "Cloud Game Language": "Simplified Chinese",
+        "Screen Resolution": "1920x1080",
+        "Hide System Cursor": True,
+    },
+    config_type={
+        "Cloud Platform": {
+            "type": "drop_down",
+            "options": ["Perfect World Cloud", "GeForce NOW"],
+        },
+        "Cloud Game Language": {
+            "type": "drop_down",
+            "options": ["Simplified Chinese", "Traditional Chinese", "English"],
+        },
+        "Screen Resolution": {
+            "type": "drop_down",
+            "options": ["3840x2160", "2560x1440", "1920x1080"],
+        },
+    },
+    config_description={
+        "Enable Cloud Game": "Turn off to remove the browser from the device list. Restart ok-nte to apply.",
+        "Cloud Platform": "Cloud gaming service to open in the browser. Restart ok-nte to apply.",
+        "Cloud Game Language": "In-game UI language used in the cloud game.",
+        "Screen Resolution": "Initial browser viewport size. Restart ok-nte to apply.",
+        "Hide System Cursor": "Hide the system cursor while the GeForce NOW stream is active.",
+    },
+)
 
 
 def blur_area(width, height):
@@ -121,6 +152,7 @@ config = {
         sound_trigger_config_option,
         cursor_sync_config_option,
         background_audio_routing_config_option,
+        cloud_config_option,
     ],
     # "screenshot_processor": make_bottom_left_black,  # 在截图的时候对frame进行修改, 可选
     "blur_area": blur_area,

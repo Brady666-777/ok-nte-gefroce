@@ -2106,3 +2106,51 @@ msgstr "扣除今日已消耗的體力後，依剩餘目標計算領獎次數，
 
 msgid "仅在今日已消耗体力与当前体力合计不足180时使用体力药, 最多按补足180计算用量。"
 msgstr "僅在今日已消耗的體力與目前體力合計不足 180 點時使用體力藥。即使目標更高，也只按補足至 180 點所需的差額計算用量。"
+
+msgid "Cloud Game"
+msgstr "雲遊戲"
+
+msgid "Enable Cloud Game"
+msgstr "啟用雲遊戲"
+
+msgid "Cloud Platform"
+msgstr "雲遊戲平台"
+
+msgid "Cloud Game Language"
+msgstr "雲遊戲語言"
+
+msgid "Screen Resolution"
+msgstr "畫面解析度"
+
+msgid "Hide System Cursor"
+msgstr "隱藏系統游標"
+
+msgid "Perfect World Cloud"
+msgstr "完美世界雲遊戲"
+
+msgid "GeForce NOW"
+msgstr "GeForce NOW"
+
+msgid "Simplified Chinese"
+msgstr "簡體中文"
+
+msgid "Traditional Chinese"
+msgstr "繁體中文"
+
+msgid "English"
+msgstr "英文"
+
+msgid "Turn off to remove the browser from the device list. Restart ok-nte to apply."
+msgstr "關閉後，裝置清單中將不再顯示瀏覽器。重新啟動 ok-nte 後生效。"
+
+msgid "Cloud gaming service to open in the browser. Restart ok-nte to apply."
+msgstr "選擇在瀏覽器中開啟的雲遊戲服務。重新啟動 ok-nte 後生效。"
+
+msgid "In-game UI language used in the cloud game."
+msgstr "雲遊戲內使用的遊戲介面語言。"
+
+msgid "Initial browser viewport size. Restart ok-nte to apply."
+msgstr "初始瀏覽器顯示區域大小。重新啟動 ok-nte 後生效。"
+
+msgid "Hide the system cursor while the GeForce NOW stream is active."
+msgstr "在 GeForce NOW 串流啟用時隱藏系統游標。"

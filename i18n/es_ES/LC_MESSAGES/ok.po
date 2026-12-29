@@ -2107,3 +2107,51 @@ msgstr "Resta del objetivo la energía gastada hoy y redondea al alza el número
 
 msgid "仅在今日已消耗体力与当前体力合计不足180时使用体力药, 最多按补足180计算用量。"
 msgstr "Solo usa pociones si la energía actual y la gastada hoy suman menos de 180. Calcula la cantidad según lo que falte para llegar a 180, aunque el objetivo sea mayor."
+
+msgid "Cloud Game"
+msgstr "Juego en la nube"
+
+msgid "Enable Cloud Game"
+msgstr "Habilitar juego en la nube"
+
+msgid "Cloud Platform"
+msgstr "Plataforma en la nube"
+
+msgid "Cloud Game Language"
+msgstr "Idioma del juego en la nube"
+
+msgid "Screen Resolution"
+msgstr "Resolución de pantalla"
+
+msgid "Hide System Cursor"
+msgstr "Ocultar cursor del sistema"
+
+msgid "Perfect World Cloud"
+msgstr "Perfect World Cloud"
+
+msgid "GeForce NOW"
+msgstr "GeForce NOW"
+
+msgid "Simplified Chinese"
+msgstr "Chino simplificado"
+
+msgid "Traditional Chinese"
+msgstr "Chino tradicional"
+
+msgid "English"
+msgstr "Inglés"
+
+msgid "Turn off to remove the browser from the device list. Restart ok-nte to apply."
+msgstr "Desactiva esta opción para quitar el navegador de la lista de dispositivos. Reinicia ok-nte para aplicar."
+
+msgid "Cloud gaming service to open in the browser. Restart ok-nte to apply."
+msgstr "Servicio de juego en la nube que se abrirá en el navegador. Reinicia ok-nte para aplicar."
+
+msgid "In-game UI language used in the cloud game."
+msgstr "Idioma de la interfaz usado en el juego en la nube."
+
+msgid "Initial browser viewport size. Restart ok-nte to apply."
+msgstr "Tamaño inicial del área visible del navegador. Reinicia ok-nte para aplicar."
+
+msgid "Hide the system cursor while the GeForce NOW stream is active."
+msgstr "Oculta el cursor del sistema mientras la transmisión de GeForce NOW está activa."

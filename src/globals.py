@@ -2,7 +2,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from ok import Logger
+from ok import Logger, og
 
 from src.events import communicate
 from src.game_window import game_window
@@ -21,6 +21,14 @@ class Globals:
         self._runtime_services = RuntimeServices()
         exit_event.bind_stop(self)
         communicate.start_success.connect(self._start_runtime_services)
+        if isinstance(og.config, dict) and og.config.get("browser"):
+            from src.cloud_compat import apply_browser_settings
+
+            apply_browser_settings(og.config["browser"])
+            if og.config["browser"]:
+                from src.cloud_input import monitor_cloud_cursor
+
+                monitor_cloud_cursor(exit_event)
 
     def _start_runtime_services(self, *_):
         game_window.start()

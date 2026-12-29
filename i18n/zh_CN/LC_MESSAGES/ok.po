@@ -2076,3 +2076,51 @@ msgstr ""
 
 msgid "仅在今日已消耗体力与当前体力合计不足180时使用体力药, 最多按补足180计算用量。"
 msgstr ""
+
+msgid "Cloud Game"
+msgstr "云游戏"
+
+msgid "Enable Cloud Game"
+msgstr "启用云游戏"
+
+msgid "Cloud Platform"
+msgstr "云游戏平台"
+
+msgid "Cloud Game Language"
+msgstr "云游戏语言"
+
+msgid "Screen Resolution"
+msgstr "画面分辨率"
+
+msgid "Hide System Cursor"
+msgstr "隐藏系统光标"
+
+msgid "Perfect World Cloud"
+msgstr "完美世界云游戏"
+
+msgid "GeForce NOW"
+msgstr "GeForce NOW"
+
+msgid "Simplified Chinese"
+msgstr "简体中文"
+
+msgid "Traditional Chinese"
+msgstr "繁体中文"
+
+msgid "English"
+msgstr "英文"
+
+msgid "Turn off to remove the browser from the device list. Restart ok-nte to apply."
+msgstr "关闭后，设备列表中将不再显示浏览器。重启 ok-nte 后生效。"
+
+msgid "Cloud gaming service to open in the browser. Restart ok-nte to apply."
+msgstr "选择在浏览器中打开的云游戏服务。重启 ok-nte 后生效。"
+
+msgid "In-game UI language used in the cloud game."
+msgstr "云游戏内使用的游戏界面语言。"
+
+msgid "Initial browser viewport size. Restart ok-nte to apply."
+msgstr "初始浏览器显示区域大小。重启 ok-nte 后生效。"
+
+msgid "Hide the system cursor while the GeForce NOW stream is active."
+msgstr "在 GeForce NOW 串流活跃时隐藏系统光标。"

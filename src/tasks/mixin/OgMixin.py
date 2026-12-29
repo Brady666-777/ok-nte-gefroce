@@ -105,6 +105,14 @@ class OgMixin(BaseTask):
         """
         检查窗口是否在最前端。
         """
+        if self.is_browser():
+            capture = getattr(getattr(og, "device_manager", None), "capture_method", None)
+            hwnd = getattr(capture, "hwnd", 0)
+            if not hwnd:
+                return False
+            from src import gfn_mouse
+
+            return gfn_mouse.driver.foreground(hwnd)
         if not self.hwnd:
             return False
         return self.hwnd.is_foreground()

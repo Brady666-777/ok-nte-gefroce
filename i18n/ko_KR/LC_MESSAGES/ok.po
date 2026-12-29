@@ -2105,3 +2105,51 @@ msgstr "목표에서 오늘 소모한 스태미나를 뺀 뒤 남은 목표에 �
 
 msgid "仅在今日已消耗体力与当前体力合计不足180时使用体力药, 最多按补足180计算用量。"
 msgstr "오늘 소모한 스태미나와 현재 스태미나의 합이 180 미만일 때만 스태미나 회복약을 사용합니다. 목표가 180을 넘어도 180까지 부족한 양을 기준으로 사용 개수를 계산합니다."
+
+msgid "Cloud Game"
+msgstr "클라우드 게임"
+
+msgid "Enable Cloud Game"
+msgstr "클라우드 게임 활성화"
+
+msgid "Cloud Platform"
+msgstr "클라우드 플랫폼"
+
+msgid "Cloud Game Language"
+msgstr "클라우드 게임 언어"
+
+msgid "Screen Resolution"
+msgstr "화면 해상도"
+
+msgid "Hide System Cursor"
+msgstr "시스템 커서 숨기기"
+
+msgid "Perfect World Cloud"
+msgstr "Perfect World Cloud"
+
+msgid "GeForce NOW"
+msgstr "GeForce NOW"
+
+msgid "Simplified Chinese"
+msgstr "중국어 간체"
+
+msgid "Traditional Chinese"
+msgstr "중국어 번체"
+
+msgid "English"
+msgstr "영어"
+
+msgid "Turn off to remove the browser from the device list. Restart ok-nte to apply."
+msgstr "끄면 장치 목록에서 브라우저가 제거됩니다. ok-nte를 다시 시작해야 적용됩니다."
+
+msgid "Cloud gaming service to open in the browser. Restart ok-nte to apply."
+msgstr "브라우저에서 열 클라우드 게임 서비스입니다. ok-nte를 다시 시작해야 적용됩니다."
+
+msgid "In-game UI language used in the cloud game."
+msgstr "클라우드 게임에서 사용하는 게임 내 UI 언어입니다."
+
+msgid "Initial browser viewport size. Restart ok-nte to apply."
+msgstr "초기 브라우저 뷰포트 크기입니다. ok-nte를 다시 시작해야 적용됩니다."
+
+msgid "Hide the system cursor while the GeForce NOW stream is active."
+msgstr "GeForce NOW 스트림이 활성화된 동안 시스템 커서를 숨깁니다."

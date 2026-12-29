@@ -2105,3 +2105,51 @@ msgstr "目標から本日消費したスタミナを差し引き、残りの目
 
 msgid "仅在今日已消耗体力与当前体力合计不足180时使用体力药, 最多按补足180计算用量。"
 msgstr "本日消費したスタミナと現在のスタミナの合計が180未満の場合のみ、スタミナ回復薬を使用します。目標が180を超えていても、180までの不足分で使用数を計算します。"
+
+msgid "Cloud Game"
+msgstr "クラウドゲーム"
+
+msgid "Enable Cloud Game"
+msgstr "クラウドゲームを有効化"
+
+msgid "Cloud Platform"
+msgstr "クラウドプラットフォーム"
+
+msgid "Cloud Game Language"
+msgstr "クラウドゲーム言語"
+
+msgid "Screen Resolution"
+msgstr "画面解像度"
+
+msgid "Hide System Cursor"
+msgstr "システムカーソルを非表示"
+
+msgid "Perfect World Cloud"
+msgstr "Perfect World Cloud"
+
+msgid "GeForce NOW"
+msgstr "GeForce NOW"
+
+msgid "Simplified Chinese"
+msgstr "簡体字中国語"
+
+msgid "Traditional Chinese"
+msgstr "繁体字中国語"
+
+msgid "English"
+msgstr "英語"
+
+msgid "Turn off to remove the browser from the device list. Restart ok-nte to apply."
+msgstr "オフにするとデバイス一覧からブラウザを削除します。ok-nte の再起動後に適用されます。"
+
+msgid "Cloud gaming service to open in the browser. Restart ok-nte to apply."
+msgstr "ブラウザで開くクラウドゲームサービスを選択します。ok-nte の再起動後に適用されます。"
+
+msgid "In-game UI language used in the cloud game."
+msgstr "クラウドゲーム内で使用するUI言語。"
+
+msgid "Initial browser viewport size. Restart ok-nte to apply."
+msgstr "ブラウザ表示領域の初期サイズ。ok-nte の再起動後に適用されます。"
+
+msgid "Hide the system cursor while the GeForce NOW stream is active."
+msgstr "GeForce NOW のストリームがアクティブな間、システムカーソルを非表示にします。"
