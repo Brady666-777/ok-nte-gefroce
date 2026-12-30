@@ -4,14 +4,18 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import cv2
+import numpy as np
 from ok import Box, og
 from ok.device.interaction_methods.browser import BrowserInteraction
 
 from src import cloud_compat, cloud_input, gfn_mouse
+from src.combat.CombatCheck import CombatCheck
 from src.config import cloud_config_option, config
 from src.interaction.NTEInteraction import NTEInteraction
 from src.tasks.BaseNTETask import BaseNTETask
 from src.tasks.mixin.OgMixin import OgMixin
+from src.utils import game_filters as gf
 
 
 class _SyncCapture:
@@ -483,6 +487,101 @@ class TestTaskIntegration(unittest.TestCase):
         with patch.object(OgMixin, "hwnd", new=hwnd):
             self.assertTrue(task.is_foreground())
             hwnd.is_foreground.assert_called_once()
+
+
+class TestGfnCombatDetection(unittest.TestCase):
+    def _make_combat_check(self, frame, is_browser=True):
+        task = object.__new__(CombatCheck)
+        task.is_browser = Mock(return_value=is_browser)
+        task.height_of_screen = lambda ratio: int(round(ratio * frame.shape[0]))
+        task.width_of_screen = lambda ratio: int(round(ratio * frame.shape[1]))
+        task.box_of_screen = lambda x1, y1, x2, y2, name="": Box(
+            int(x1 * frame.shape[1]),
+            int(y1 * frame.shape[0]),
+            int((x2 - x1) * frame.shape[1]),
+            int((y2 - y1) * frame.shape[0]),
+            name=name,
+        )
+        task.draw_boxes = Mock()
+        task._frame = frame
+        task._executor = SimpleNamespace(
+            method=SimpleNamespace(width=frame.shape[1], height=frame.shape[0])
+        )
+        return task
+
+    def test_is_geforce_now_stream_requires_browser_and_gfn_platform(self):
+        task = object.__new__(CombatCheck)
+        task.is_browser = Mock(return_value=True)
+        with patch.object(cloud_compat, "is_geforce_now", return_value=True):
+            self.assertTrue(task._is_geforce_now_stream())
+        with patch.object(cloud_compat, "is_geforce_now", return_value=False):
+            self.assertFalse(task._is_geforce_now_stream())
+
+        task.is_browser = Mock(return_value=False)
+        with patch.object(cloud_compat, "is_geforce_now", return_value=True):
+            self.assertFalse(task._is_geforce_now_stream())
+
+    def test_isolate_lv_to_white_cloud_handles_webrtc_bleed_and_hue_wrap(self):
+        def bgr_from_hsv(h, s, v):
+            return cv2.cvtColor(np.uint8([[[h, s, v]]]), cv2.COLOR_HSV2BGR)[0, 0]
+
+        bleed_white = np.full((16, 16, 3), bgr_from_hsv(20, 35, 245), dtype=np.uint8)
+        wrapped_red = np.full((16, 16, 3), bgr_from_hsv(179, 230, 224), dtype=np.uint8)
+
+        self.assertEqual(cv2.countNonZero(gf.isolate_lv_to_white(bleed_white)), 0)
+        self.assertEqual(cv2.countNonZero(gf.isolate_lv_to_white(wrapped_red)), 0)
+        self.assertGreater(cv2.countNonZero(gf.isolate_lv_to_white_cloud(bleed_white)), 0)
+        self.assertGreater(cv2.countNonZero(gf.isolate_lv_to_white_cloud(wrapped_red)), 0)
+
+    def test_find_lv_selects_cloud_filter_only_for_gfn_stream(self):
+        frame = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        task = self._make_combat_check(frame)
+        task._get_lv_template_features = Mock(return_value=SimpleNamespace())
+
+        with (
+            patch.object(task, "_is_geforce_now_stream", return_value=True),
+            patch.object(gf, "isolate_lv_to_white_cloud", return_value=np.zeros((1008, 1927), dtype=np.uint8)) as cloud_fn,
+            patch.object(gf, "isolate_lv_to_white", return_value=np.zeros((1008, 1927), dtype=np.uint8)) as local_fn,
+        ):
+            self.assertEqual(task.find_lv(frame=frame), [])
+            cloud_fn.assert_called_once()
+            local_fn.assert_not_called()
+
+        with (
+            patch.object(task, "_is_geforce_now_stream", return_value=False),
+            patch.object(gf, "isolate_lv_to_white_cloud", return_value=np.zeros((1008, 1927), dtype=np.uint8)) as cloud_fn,
+            patch.object(gf, "isolate_lv_to_white", return_value=np.zeros((1008, 1927), dtype=np.uint8)) as local_fn,
+        ):
+            self.assertEqual(task.find_lv(frame=frame), [])
+            local_fn.assert_called_once()
+            cloud_fn.assert_not_called()
+
+    def test_find_red_health_bar_gfn_shifted_bar_and_no_false_positive(self):
+        # Orange arena background (BGR for RGB ~(191, 117, 80)).
+        orange_frame = np.full((1440, 2560, 3), (80, 117, 191), dtype=np.uint8)
+        shifted_frame = orange_frame.copy()
+        # WebRTC BT.709->BT.601 shifted red bar: RGB (204, 28, 42) -> BGR (42, 28, 204), 140x6.
+        shifted_frame[560:566, 750:890] = (42, 28, 204)
+
+        task_shifted = self._make_combat_check(shifted_frame)
+        with (
+            patch.object(CombatCheck, "frame", new_callable=lambda: property(lambda self: self._frame)),
+            patch.object(task_shifted, "_is_geforce_now_stream", return_value=True),
+        ):
+            self.assertTrue(task_shifted._find_red_health_bar())
+
+        with (
+            patch.object(CombatCheck, "frame", new_callable=lambda: property(lambda self: self._frame)),
+            patch.object(task_shifted, "_is_geforce_now_stream", return_value=False),
+        ):
+            self.assertFalse(task_shifted._find_red_health_bar())
+
+        task_orange = self._make_combat_check(orange_frame)
+        with (
+            patch.object(CombatCheck, "frame", new_callable=lambda: property(lambda self: self._frame)),
+            patch.object(task_orange, "_is_geforce_now_stream", return_value=True),
+        ):
+            self.assertFalse(task_orange._find_red_health_bar())
 
 
 if __name__ == "__main__":

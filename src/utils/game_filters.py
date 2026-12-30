@@ -28,6 +28,14 @@ lv_white_hsv = HSVRange((0, 0, 180), (160, 20, 255))
 
 lv_red_hsv = HSVRange((0, 235, 180), (0, 255, 255))
 
+lv_gray_hsv_cloud = HSVRange((0, 0, 100), (179, 20, 175))
+
+lv_white_hsv_cloud = HSVRange((0, 0, 180), (179, 45, 255))
+
+lv_red_hsv_cloud_low = HSVRange((0, 175, 165), (5, 255, 255))
+
+lv_red_hsv_cloud_high = HSVRange((172, 175, 165), (179, 255, 255))
+
 
 def isolate_text_to_black(cv_image):
     image = iu.create_color_mask(cv_image, text_white_color)
@@ -43,6 +51,18 @@ def isolate_lv_to_white(cv_image):
     mask = mask_white | mask_gray | mask_red
     mask = iu.morphology_mask(mask, to_bgr=False)
     return mask
+
+
+def isolate_lv_to_white_cloud(cv_image):
+    cv_image = iu.restore_world_brightness(cv_image)
+    hsv = cv2.cvtColor(cv_image, cv2.COLOR_BGR2HSV)
+    mask = (
+        cv2.inRange(hsv, lv_white_hsv_cloud.lower, lv_white_hsv_cloud.upper)
+        | cv2.inRange(hsv, lv_gray_hsv_cloud.lower, lv_gray_hsv_cloud.upper)
+        | cv2.inRange(hsv, lv_red_hsv_cloud_low.lower, lv_red_hsv_cloud_low.upper)
+        | cv2.inRange(hsv, lv_red_hsv_cloud_high.lower, lv_red_hsv_cloud_high.upper)
+    )
+    return iu.morphology_mask(mask, to_bgr=False)
 
 
 def isolate_dialog_to_black(cv_image):

@@ -194,6 +194,11 @@ class CombatCheck(BaseNTETask):
                     self.sleep(0.3)
             self.next_frame()
 
+    def _is_geforce_now_stream(self) -> bool:
+        from src import cloud_compat
+
+        return bool(self.is_browser() and cloud_compat.is_geforce_now())
+
     def has_health_bar(self):
         if self._find_red_health_bar():
             return True
@@ -205,17 +210,41 @@ class CombatCheck(BaseNTETask):
         max_height = min_height * 3
         max_width = self.width_of_screen(200 / 2560)
 
-        # 还原原始的颜色过滤
-        _frame = iu.filter_by_hsv(self.frame, enemy_health_hsv)
-        boxes = find_color_rectangles(
-            _frame,
-            enemy_health_color_red,
-            min_width,
-            min_height,
-            max_width,
-            max_height,
-            box=self.box_of_screen(0.0984, 0, 0.8961, 0.8944, name="health_bar"),
-        )
+        box = self.box_of_screen(0.0984, 0, 0.8961, 0.8944, name="health_bar")
+        if self._is_geforce_now_stream():
+            hsv = cv2.cvtColor(self.frame, cv2.COLOR_BGR2HSV)
+            mask = cv2.inRange(
+                hsv,
+                enemy_health_hsv_cloud_low.lower,
+                enemy_health_hsv_cloud_low.upper,
+            ) | cv2.inRange(
+                hsv,
+                enemy_health_hsv_cloud_high.lower,
+                enemy_health_hsv_cloud_high.upper,
+            )
+            _frame = cv2.bitwise_and(self.frame, self.frame, mask=mask)
+            boxes = find_color_rectangles(
+                _frame,
+                enemy_health_color_red_cloud,
+                min_width,
+                min_height,
+                max_width,
+                max_height,
+                threshold=0.85,
+                box=box,
+            )
+        else:
+            # 还原原始的颜色过滤
+            _frame = iu.filter_by_hsv(self.frame, enemy_health_hsv)
+            boxes = find_color_rectangles(
+                _frame,
+                enemy_health_color_red,
+                min_width,
+                min_height,
+                max_width,
+                max_height,
+                box=box,
+            )
 
         if len(boxes) > 0:
             self.draw_boxes("enemy_health_bar_red", boxes, color="blue")
@@ -552,7 +581,11 @@ class CombatCheck(BaseNTETask):
         box = self.box_of_screen(0.1543, 0, 0.9070, 0.7, name="find_lv")
         self.draw_boxes(boxes=box, color="blue")
         roi = box.crop_frame(frame)
-        binary = gf.isolate_lv_to_white(roi)
+        binary = (
+            gf.isolate_lv_to_white_cloud(roi)
+            if self._is_geforce_now_stream()
+            else gf.isolate_lv_to_white(roi)
+        )
 
         contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
@@ -718,6 +751,15 @@ enemy_health_color_red = {
     "r": (210, 255),
     "g": (20, 80),
     "b": (20, 100),
+}
+
+enemy_health_hsv_cloud_low = iu.HSVRange((0, 165, 150), (8, 255, 255))
+enemy_health_hsv_cloud_high = iu.HSVRange((168, 165, 150), (179, 255, 255))
+
+enemy_health_color_red_cloud = {
+    "r": (175, 255),
+    "g": (0, 75),
+    "b": (0, 95),
 }
 
 boss_health_color = {
