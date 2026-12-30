@@ -3,10 +3,12 @@ import asyncio
 import threading
 import time
 
-from ok import Logger, og
+from ok import Logger, TriggerTask, og
 from ok.device.interaction_methods.browser import BrowserInteraction
+from ok.task.exceptions import TaskDisabledException
 
 from src import cloud_compat, gfn_mouse
+from src.utils import clock
 
 logger = Logger.get_logger(__name__)
 
@@ -19,6 +21,10 @@ GFN_LOCK_CLICK_TIME = 0.02
 GFN_POST_LOCK_SETTLE = 0.05
 GFN_LOCK_POLL_INTERVAL = 0.01
 GFN_WHEEL_STEP_SLEEP = 0.01
+GFN_RETRY_INTERVAL = 0.25
+GFN_FOCUS_RESUME_SETTLE = 0.15
+GFN_TRANSIENT_RETRIES = 3
+GFN_WAIT_LOG_INTERVAL = 5.0
 
 GFN_POINTER_STATE_JS = """() => ({
   focused: document.hasFocus() && document.visibilityState === 'visible',
@@ -87,43 +93,207 @@ def _evaluate(capture, page, script):
     return capture.run_in_loop(evaluate())
 
 
+class _GfnFocusWaitError(RuntimeError):
+    """Transient focus, foreground, or occlusion loss; wait for the user to return."""
+
+
+class _GfnTransientInputError(RuntimeError):
+    """Transient input interference while foreground; safe to retry a few times."""
+
+
 class GeForceNowBrowserInteraction(BrowserInteraction):
     """Use native Pointer Lock and Windows SendInput for GeForce NOW Web."""
 
+    def __init__(
+        self,
+        capture,
+        *,
+        max_transient_retries=GFN_TRANSIENT_RETRIES,
+        focus_wait_timeout=None,
+    ):
+        super().__init__(capture)
+        self.max_transient_retries = max_transient_retries
+        self.focus_wait_timeout = focus_wait_timeout
+
+    def _check_can_continue(self):
+        executor = getattr(og, "executor", None)
+        if executor is not None:
+            exit_event = getattr(executor, "exit_event", None)
+            if exit_event is not None and exit_event.is_set():
+                raise RuntimeError("GFN input cancelled; application exiting")
+            check_enabled = getattr(executor, "check_enabled", None)
+            if callable(check_enabled):
+                check_enabled(check_pause=False)
+            current_task = getattr(executor, "current_task", None)
+            if isinstance(current_task, TriggerTask):
+                onetime_tasks = getattr(executor, "onetime_tasks", None) or ()
+                if any(getattr(task, "enabled", False) for task in onetime_tasks):
+                    raise TaskDisabledException()
+        page = getattr(self.capture, "page", None)
+        loop = getattr(self.capture, "loop", None)
+        if page is None or page.is_closed() or loop is None or not loop.is_running():
+            raise RuntimeError("GFN input cancelled; browser page closed")
+
+    def _is_executor_paused(self) -> bool:
+        executor = getattr(og, "executor", None)
+        if executor is None:
+            return False
+        blocked = getattr(executor, "blocked_by_pause", None)
+        paused = bool(blocked()) if callable(blocked) else bool(getattr(executor, "paused", False))
+        current_task = getattr(executor, "current_task", None)
+        return bool(paused or (current_task is not None and getattr(current_task, "paused", False)))
+
+    def _sleep_retry(self, duration):
+        executor = getattr(og, "executor", None)
+        exit_event = getattr(executor, "exit_event", None) if executor is not None else None
+        if exit_event is not None:
+            exit_event.wait(duration)
+        else:
+            time.sleep(duration)
+
+    def _wait_for_foreground(
+        self,
+        reason="GFN browser is not foreground",
+        *,
+        started=None,
+        last_log=clock.UNSET,
+    ):
+        waited = False
+        if started is None:
+            started = clock.now()
+        while True:
+            self._check_can_continue()
+            if not self._is_executor_paused() and gfn_mouse.driver.foreground(self.capture.hwnd):
+                if waited:
+                    self._sleep_retry(GFN_FOCUS_RESUME_SETTLE)
+                    self._check_can_continue()
+                    if self._is_executor_paused() or not gfn_mouse.driver.foreground(
+                        self.capture.hwnd
+                    ):
+                        continue
+                    logger.info(
+                        f"GFN input resumed after waiting {clock.now() - started:.1f}s"
+                    )
+                return waited, started, last_log
+            now = clock.now()
+            if self.focus_wait_timeout is not None and (now - started) >= self.focus_wait_timeout:
+                raise RuntimeError(f"GFN input cancelled; {reason}")
+            if not last_log or (now - last_log) >= GFN_WAIT_LOG_INTERVAL:
+                logger.warning(
+                    f"GFN input waiting ({reason}); switch back to the GFN browser to resume"
+                )
+                last_log = now
+            waited = True
+            self._sleep_retry(GFN_RETRY_INTERVAL)
+
+    @staticmethod
+    def _classify_error(exc) -> str:
+        if isinstance(exc, _GfnFocusWaitError):
+            return "focus"
+        if isinstance(exc, _GfnTransientInputError):
+            return "transient"
+        if isinstance(exc, gfn_mouse.CloudInputError):
+            msg = str(exc)
+            if "not foreground" in msg or "covered" in msg:
+                return "focus"
+            if "do not match" in msg or "No browser renderer" in msg:
+                return "transient"
+            return "fatal"
+        return "fatal"
+
     def _run_pointer(self, action):
         # BrowserCaptureMethod.run_in_loop logs and swallows coroutine errors.
-        async def run():
-            page = self.capture.page
-            await action(page)
-            return True
+        # Return (status, exc) so focus/transient errors wait and retry cleanly.
+        transient_attempts = 0
+        focus_wait_started = None
+        last_focus_log = clock.UNSET
+        retried = False
 
-        if self.capture.run_in_loop(run()) is not True:
-            raise RuntimeError("GFN input cancelled; check game focus and pointer lock")
+        while True:
+            waited, _, last_focus_log = self._wait_for_foreground(
+                started=focus_wait_started,
+                last_log=last_focus_log,
+            )
+            if waited:
+                retried = True
+                transient_attempts = 0
+                focus_wait_started = None
+
+            async def run():
+                try:
+                    page = self.capture.page
+                    await action(page)
+                    return ("ok", None)
+                except Exception as exc:
+                    return (self._classify_error(exc), exc)
+
+            outcome = self.capture.run_in_loop(run())
+            if outcome == ("ok", None):
+                if retried:
+                    logger.info("GFN input recovered after retry")
+                return
+            if not isinstance(outcome, tuple) or len(outcome) != 2:
+                self._check_can_continue()
+                raise RuntimeError("GFN input cancelled; check game focus and pointer lock")
+
+            kind, exc = outcome
+            if kind == "fatal":
+                raise exc
+            if kind == "focus" or not gfn_mouse.driver.foreground(self.capture.hwnd):
+                retried = True
+                transient_attempts = 0
+                now = clock.now()
+                if focus_wait_started is None:
+                    focus_wait_started = now
+                if (
+                    self.focus_wait_timeout is not None
+                    and (now - focus_wait_started) >= self.focus_wait_timeout
+                ):
+                    raise RuntimeError(f"GFN input cancelled; {exc}") from exc
+                if not last_focus_log or (now - last_focus_log) >= GFN_WAIT_LOG_INTERVAL:
+                    logger.warning(
+                        f"GFN input waiting ({exc}); switch back to the GFN browser to resume"
+                    )
+                    last_focus_log = now
+                self._check_can_continue()
+                self._sleep_retry(GFN_RETRY_INTERVAL)
+                continue
+
+            transient_attempts += 1
+            if transient_attempts > self.max_transient_retries:
+                raise RuntimeError(f"GFN input cancelled; {exc}") from exc
+            retried = True
+            logger.warning(
+                f"GFN input transient error ({exc}); "
+                f"retrying ({transient_attempts}/{self.max_transient_retries})"
+            )
+            self._check_can_continue()
+            self._sleep_retry(GFN_RETRY_INTERVAL)
 
     async def _state(self, page, previous=None):
         if page is not self.capture.page or page.is_closed():
             raise RuntimeError("GFN page changed")
         state = await page.evaluate(GFN_POINTER_STATE_JS)
         if not state["focused"]:
-            raise RuntimeError("Focus the GFN game before sending mouse input")
+            raise _GfnFocusWaitError("Focus the GFN game before sending mouse input")
         if previous is not None and (
             state["origin"] != previous["origin"] or state["inner"] != previous["inner"]
         ):
-            raise RuntimeError("GFN page or viewport changed during mouse input")
+            raise _GfnTransientInputError("GFN page or viewport changed during mouse input")
         return state
 
     def _point(self, state, x, y):
         width, height = state["inner"]
         fw, fh = self.capture._size
         if abs(width - fw) > 2 or abs(height - fh) > 2:
-            raise RuntimeError("GFN frame is stale after resize")
+            raise _GfnTransientInputError("GFN frame is stale after resize")
         if not (0 <= x < fw and 0 <= y < fh):
             raise ValueError("GFN target outside captured viewport")
         return min(round(x), width - 1), min(round(y), height - 1)
 
     async def _verify_target(self, page, state):
         if (await self._state(page, state))["locked"]:
-            raise RuntimeError("GFN pointer locked; switch to the game menu and retry")
+            raise _GfnTransientInputError("GFN pointer locked; switch to the game menu and retry")
 
     async def _prepare(self, page, x, y, *, native=False):
         state = await self._state(page)
@@ -137,7 +307,7 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
                 if not (await self._state(page, state))["locked"]:
                     break
             else:
-                raise RuntimeError("GFN did not release pointer lock")
+                raise _GfnTransientInputError("GFN did not release pointer lock")
         if native:
             point = gfn_mouse.screen_point(self.capture, state["inner"], target)
             gfn_mouse.driver.move_to(*point)
@@ -150,7 +320,7 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
                 point != gfn_mouse.screen_point(self.capture, state["inner"], target)
                 or point != gfn_mouse.driver.position()
             ):
-                raise RuntimeError("GFN cursor or renderer moved before click")
+                raise _GfnTransientInputError("GFN cursor or renderer moved before click")
             logger.info(
                 f"GFN Windows click viewport={target} screen={point} "
                 f"initial_lock={state['locked']}"
@@ -159,7 +329,7 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
 
     async def _require_foreground(self):
         if not gfn_mouse.driver.foreground(self.capture.hwnd):
-            raise RuntimeError("GFN browser is not foreground")
+            raise _GfnFocusWaitError("GFN browser is not foreground")
 
     async def _acquire_lock_at(self, page, x, y):
         state = await self._prepare(page, x, y, native=True)
@@ -180,8 +350,10 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
         if locked:
             await asyncio.sleep(GFN_POST_LOCK_SETTLE)
             cur = await self._state(page, state)
-            if not cur["locked"] or not driver.foreground(self.capture.hwnd):
-                raise RuntimeError("GFN lost lock or focus after positioning cursor")
+            if not driver.foreground(self.capture.hwnd):
+                raise _GfnFocusWaitError("GFN browser is not foreground")
+            if not cur["locked"]:
+                raise _GfnTransientInputError("GFN lost lock or focus after positioning cursor")
         return state, locked
 
     @staticmethod
@@ -190,6 +362,22 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
 
     def move(self, x, y):
         self._run_pointer(lambda page: self._prepare(page, x, y, native=True))
+
+    def move_relative(self, dx, dy):
+        async def act(page):
+            await self._state(page)
+            await self._require_foreground()
+            gfn_mouse.driver.move_relative(dx, dy)
+
+        self._run_pointer(act)
+
+    def send_key(self, key, down_time=0.02):
+        self._wait_for_foreground()
+        super().send_key(key, down_time=down_time)
+
+    def send_key_down(self, key):
+        self._wait_for_foreground()
+        super().send_key_down(key)
 
     def click(self, x=-1, y=-1, move_back=False, name=None, down_time=0.01, move=True, key="left"):
         async def act(page):
@@ -283,7 +471,7 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
                         if locked:
                             cur = await self._state(page, state)
                             if not cur["locked"]:
-                                raise RuntimeError("GFN lost pointer lock during swipe")
+                                raise _GfnTransientInputError("GFN lost pointer lock during swipe")
                             await self._require_foreground()
                             dx, dy = tx - cur_x, ty - cur_y
                             if dx or dy:

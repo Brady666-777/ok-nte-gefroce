@@ -334,12 +334,7 @@ class BaseNTETask(
             self.bring_to_front(after_sleep=1)
             return self.executor.interaction.move_mouse_relative(dx, dy)
         if isinstance(self.executor.interaction, GeForceNowBrowserInteraction):
-            from src import gfn_mouse
-
-            capture = self.executor.interaction.capture
-            if not gfn_mouse.driver.foreground(capture.hwnd):
-                raise RuntimeError("GFN browser is not foreground")
-            return gfn_mouse.driver.move_relative(dx, dy)
+            return self.executor.interaction.move_relative(dx, dy)
 
     def get_char_box(self, index: int):
         box = self.get_box_by_name(f"box_char_{index + 1}")

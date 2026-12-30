@@ -6,8 +6,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import cv2
 import numpy as np
-from ok import Box, og
+from ok import Box, TriggerTask, og
 from ok.device.interaction_methods.browser import BrowserInteraction
+from ok.task.exceptions import TaskDisabledException
 
 from src import cloud_compat, cloud_input, gfn_mouse
 from src.combat.CombatCheck import CombatCheck
@@ -248,9 +249,9 @@ class TestGeForceNowBrowserInteraction(unittest.TestCase):
             patch("src.gfn_mouse.screen_point", side_effect=lambda cap, size, target: (target[0] + 10, target[1] + 20))
         )
 
-    def _make_interaction(self, page, driver):
+    def _make_interaction(self, page, driver, **kwargs):
         capture = _SyncCapture(page=page)
-        interaction = cloud_input.GeForceNowBrowserInteraction(capture)
+        interaction = cloud_input.GeForceNowBrowserInteraction(capture, **kwargs)
         self.enterContext(patch.object(gfn_mouse, "driver", driver))
         return interaction
 
@@ -341,11 +342,158 @@ class TestGeForceNowBrowserInteraction(unittest.TestCase):
     def test_focus_or_lock_loss_after_acquire_cancels_second_click(self):
         page = _FakePage(locked_initial=False, relock=True, lose_lock_after_acquire=True)
         driver = _FakeDriver(on_first_left_up=page.on_lock_click)
-        interaction = self._make_interaction(page, driver)
+        interaction = self._make_interaction(page, driver, max_transient_retries=0)
         with self.assertRaises(RuntimeError):
             interaction.click(100, 200)
         left_down, left_up, _ = gfn_mouse.BUTTONS["left"]
         self.assertEqual(driver.events, [("move_to", 110, 220), ("mouse", left_down), ("mouse", left_up)])
+
+    def test_focus_loss_waits_and_retries_until_foreground_returns(self):
+        page = _FakePage(locked_initial=False, relock=True)
+        driver = _FakeDriver(on_first_left_up=page.on_lock_click, fg=False)
+        interaction = self._make_interaction(page, driver)
+        calls = 0
+
+        def flip_fg(hwnd):
+            nonlocal calls
+            calls += 1
+            if calls >= 3:
+                driver.is_fg = True
+            return driver.is_fg and bool(hwnd)
+
+        driver.foreground = flip_fg
+        interaction.click(100, 200)
+        self.assertGreaterEqual(calls, 3)
+        left_down, left_up, _ = gfn_mouse.BUTTONS["left"]
+        self.assertEqual(
+            driver.events,
+            [
+                ("move_to", 110, 220),
+                ("mouse", left_down),
+                ("mouse", left_up),
+                ("mouse", left_down),
+                ("mouse", left_up),
+            ],
+        )
+
+    def test_unfocused_page_waits_and_retries_until_focused(self):
+        states = [
+            {"focused": False, "locked": False, "inner": [1920, 1080], "origin": 100.0},
+            {"focused": True, "locked": False, "inner": [1920, 1080], "origin": 100.0},
+            {"focused": True, "locked": False, "inner": [1920, 1080], "origin": 100.0},
+            {"focused": True, "locked": True, "inner": [1920, 1080], "origin": 100.0},
+            {"focused": True, "locked": True, "inner": [1920, 1080], "origin": 100.0},
+        ]
+        page = _FakePage(states=states, locked_initial=False, relock=True)
+        driver = _FakeDriver(on_first_left_up=page.on_lock_click)
+        interaction = self._make_interaction(page, driver)
+
+        interaction.click(100, 200)
+        self.assertGreaterEqual(page._state_calls, 2)
+        left_down, left_up, _ = gfn_mouse.BUTTONS["left"]
+        self.assertEqual(
+            driver.events,
+            [
+                ("move_to", 110, 220),
+                ("mouse", left_down),
+                ("mouse", left_up),
+                ("mouse", left_down),
+                ("mouse", left_up),
+            ],
+        )
+
+    def test_transient_cursor_move_retries_and_succeeds(self):
+        page = _FakePage(locked_initial=False, relock=True)
+        driver = _FakeDriver(on_first_left_up=page.on_lock_click)
+        interaction = self._make_interaction(page, driver, max_transient_retries=2)
+        pos_calls = 0
+
+        def flaky_pos():
+            nonlocal pos_calls
+            pos_calls += 1
+            if pos_calls == 1:
+                return (999, 999)
+            return driver.cursor
+
+        driver.position = flaky_pos
+        interaction.click(100, 200)
+        self.assertEqual(pos_calls, 2)
+        left_down, left_up, _ = gfn_mouse.BUTTONS["left"]
+        self.assertEqual(driver.events[-2:], [("mouse", left_down), ("mouse", left_up)])
+
+        # Exhausting max_transient_retries raises RuntimeError.
+        driver.events.clear()
+        driver.position = lambda: (999, 999)
+        with self.assertRaises(RuntimeError):
+            interaction.click(100, 200)
+
+    def test_fatal_out_of_bounds_or_closed_page_does_not_retry(self):
+        page = _FakePage(locked_initial=False, relock=True)
+        driver = _FakeDriver()
+        interaction = self._make_interaction(page, driver, max_transient_retries=3)
+        with self.assertRaises(ValueError):
+            interaction.click(9999, 9999)
+        self.assertEqual(driver.events, [])
+
+        page.closed = True
+        with self.assertRaises(RuntimeError):
+            interaction.click(100, 200)
+        self.assertEqual(driver.events, [])
+
+    def test_focus_wait_aborts_on_task_disabled_and_trigger_yields_to_onetime(self):
+        page = _FakePage(locked_initial=False, relock=True)
+        driver = _FakeDriver(fg=False)
+        interaction = self._make_interaction(page, driver)
+
+        disabled_executor = SimpleNamespace(
+            exit_event=SimpleNamespace(is_set=lambda: False, wait=lambda _: False),
+            check_enabled=Mock(side_effect=TaskDisabledException()),
+            current_task=None,
+            onetime_tasks=[],
+        )
+        with patch.object(og, "executor", disabled_executor, create=True):
+            with self.assertRaises(TaskDisabledException):
+                interaction.click(100, 200)
+        disabled_executor.check_enabled.assert_called_once_with(check_pause=False)
+
+        trigger_task = object.__new__(TriggerTask)
+        onetime_task = SimpleNamespace(enabled=True)
+        yield_executor = SimpleNamespace(
+            exit_event=SimpleNamespace(is_set=lambda: False, wait=lambda _: False),
+            check_enabled=Mock(),
+            current_task=trigger_task,
+            onetime_tasks=[onetime_task],
+        )
+        with patch.object(og, "executor", yield_executor, create=True):
+            with self.assertRaises(TaskDisabledException):
+                interaction.click(100, 200)
+
+    def test_send_key_waits_for_foreground_while_send_key_up_stays_unguarded(self):
+        page = _FakePage(locked_initial=False, relock=True)
+        driver = _FakeDriver(fg=False)
+        interaction = self._make_interaction(page, driver)
+        calls = 0
+
+        def flip_fg(hwnd):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                driver.is_fg = True
+            return driver.is_fg and bool(hwnd)
+
+        driver.foreground = flip_fg
+        with (
+            patch.object(BrowserInteraction, "send_key") as super_send_key,
+            patch.object(BrowserInteraction, "send_key_up") as super_send_key_up,
+        ):
+            interaction.send_key("w", down_time=0.05)
+            super_send_key.assert_called_once_with("w", down_time=0.05)
+            self.assertGreaterEqual(calls, 2)
+
+            driver.is_fg = False
+            driver.foreground = lambda hwnd: False
+            interaction.send_key_up("w")
+            super_send_key_up.assert_called_once_with("w")
 
     def test_in_place_click_mouse_down_and_mouse_up(self):
         page = _FakePage(locked_initial=True, relock=True)
@@ -394,7 +542,7 @@ class TestGeForceNowBrowserInteraction(unittest.TestCase):
         # Now drop lock mid-swipe and ensure left button is released in finally.
         page2 = _FakePage(locked_initial=False, relock=True)
         driver2 = _FakeDriver(on_first_left_up=page2.on_lock_click)
-        interaction2 = self._make_interaction(page2, driver2)
+        interaction2 = self._make_interaction(page2, driver2, max_transient_retries=0)
 
         def drop_lock_on_move(dx, dy):
             driver2.events.append(("move_relative", dx, dy))
@@ -456,16 +604,37 @@ class TestTaskIntegration(unittest.TestCase):
             self.assertFalse(super_click.call_args.kwargs["move_back"])
 
     def test_move_mouse_relative_gfn(self):
-        capture = _SyncCapture(hwnd=99)
+        capture = _SyncCapture(page=_FakePage(), hwnd=99)
         task = object.__new__(BaseNTETask)
-        task._executor = SimpleNamespace(interaction=cloud_input.GeForceNowBrowserInteraction(capture))
+        task._executor = SimpleNamespace(
+            interaction=cloud_input.GeForceNowBrowserInteraction(capture, focus_wait_timeout=0)
+        )
         driver = _FakeDriver(fg=True)
-        with patch.object(gfn_mouse, "driver", driver):
+        with (
+            patch("src.cloud_input.time.sleep"),
+            patch.object(gfn_mouse, "driver", driver),
+        ):
             task.move_mouse_relative(12, -5)
             self.assertEqual(driver.events, [("move_relative", 12, -5)])
             driver.is_fg = False
             with self.assertRaises(RuntimeError):
                 task.move_mouse_relative(1, 2)
+
+            # With retrying enabled, waiting resumes once foreground returns.
+            task._executor.interaction.focus_wait_timeout = None
+            calls = 0
+
+            def flip_fg(hwnd):
+                nonlocal calls
+                calls += 1
+                if calls >= 2:
+                    driver.is_fg = True
+                return driver.is_fg and bool(hwnd)
+
+            driver.foreground = flip_fg
+            driver.events.clear()
+            task.move_mouse_relative(3, 4)
+            self.assertEqual(driver.events, [("move_relative", 3, 4)])
 
     def test_og_mixin_is_foreground_browser_and_native(self):
         task = object.__new__(OgMixin)
