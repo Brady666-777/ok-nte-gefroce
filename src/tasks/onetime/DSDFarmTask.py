@@ -1,4 +1,8 @@
-from ok import TaskDisabledException
+import re
+
+import cv2
+import numpy as np
+from ok import CannotFindException, TaskDisabledException
 
 from src.combat.BaseCombatTask import BaseCombatTask
 from src.Labels import Labels
@@ -26,6 +30,10 @@ INST = html.join(
     html.line("赤龙古堡-残丝长巷篝火", bold=True),
     html.line("残丝长巷附近只有三个篝火, 目标是唯一在室内的篝火。", indent=1),
     html.line("推荐三周目才来这里, 主要目的是刷纽扣。", indent=1),
+    html.gap(),
+    html.line(
+        "开启<b>自动前往目标地点</b>后, 可从大世界通过 F4 活动自动前往(目前支持残丝长巷篝火)。"
+    ),
 )
 
 EN_INST = html.join(
@@ -64,11 +72,17 @@ EN_INST = html.join(
         indent=1,
     ),
     html.line("Recommended for NG++ (3rd playthrough), mainly for farming Buttons.", indent=1),
+    html.gap(),
+    html.line(
+        "Enable <b>Auto Navigate to Target</b> to start from the overworld via F4 events "
+        "(currently supported for the Silken Alley checkpoint)."
+    ),
 )
 
 
 class DSDFarmTask(DSDUIOffsetMixin, NTEOneTimeTask, BaseCombatTask):
     CONF_LOCATION = "位置"
+    CONF_AUTO_NAVIGATE = "自动前往目标地点"
     CONF_USE_ULT = "使用终结技"
     CONF_DONT_SWITCH = "战斗时不切人"
     CONF_MAX_COMBAT_TIME = "战斗时长上限"
@@ -91,10 +105,19 @@ class DSDFarmTask(DSDUIOffsetMixin, NTEOneTimeTask, BaseCombatTask):
         self.default_config.update(
             {
                 self.CONF_LOCATION: self.locations[0],
+                self.CONF_AUTO_NAVIGATE: False,
                 self.CONF_USE_ULT: True,
                 self.CONF_DONT_SWITCH: False,
                 self.CONF_MAX_COMBAT_TIME: 1200,
                 self.CONF_WAIT_FULL_DURATION: False,
+            }
+        )
+        self.config_description.update(
+            {
+                self.CONF_AUTO_NAVIGATE: (
+                    "启动时从大世界经 F4 活动自动前往目标篝火后再开始循环"
+                    "(目前支持赤龙古堡-残丝长巷篝火)"
+                ),
             }
         )
 
@@ -125,6 +148,8 @@ class DSDFarmTask(DSDUIOffsetMixin, NTEOneTimeTask, BaseCombatTask):
 
     def do_run(self):
         self.do_teleport_on_spot = False
+        if self.config.get(self.CONF_AUTO_NAVIGATE, False):
+            self.prepare_to_target_location()
         self.deside_map_zoom()
         self.start_rounds()
         while self.begin_round():
@@ -150,6 +175,225 @@ class DSDFarmTask(DSDUIOffsetMixin, NTEOneTimeTask, BaseCombatTask):
             self.next_frame()
             self.add_success()
         self.finish_rounds()
+
+    def prepare_to_target_location(self):
+        location = self.config.get(self.CONF_LOCATION, None)
+        if location == self.locations[2]:
+            self._navigate_to_silken_alley()
+            return
+        self.log_warning(f"自动前往目标地点暂不支持: {location}, 跳过前置导航")
+
+    def _navigate_to_silken_alley(self):
+        self._open_999nights_event_and_teleport()
+        self._enter_valen_continent_from_apartment()
+        self._teleport_to_red_dragon_castle_entrance()
+        self._enter_red_dragon_castle()
+        self._teleport_to_silken_alley_bonfire()
+
+    def _open_999nights_event_and_teleport(self):
+        self.openF4panel()
+        if not self.find_one(Labels.event_999nights):
+            btn = self.wait_until(
+                lambda: self.find_one(Labels.f4_permanent_events_button),
+                time_out=5,
+                raise_if_not_found=True,
+            )
+            self.operate_click(btn, after_sleep=1)
+        entry = self.wait_until(
+            lambda: self.find_one(Labels.event_999nights),
+            time_out=5,
+            raise_if_not_found=True,
+        )
+        self.operate_click(entry, after_sleep=1)
+        matches = self.wait_ocr(
+            box=self.box_of_screen(0.45, 0.60, 1.0, 1.0),
+            match=re.compile(r"前往参与"),
+            time_out=10,
+            raise_if_not_found=True,
+        )
+        self.operate_click(matches[0], after_sleep=1)
+        self.wait_until(
+            lambda: self.find_traval_button() or self.is_in_team(),
+            time_out=15,
+            raise_if_not_found=False,
+        )
+        if self.find_traval_button():
+            self.click_traval_button(raise_if_not_found=True)
+        self.wait_in_team(time_out=60, settle_time=1)
+        self.sleep(0.5)
+
+    def _enter_valen_continent_from_apartment(self):
+        self.middle_click(after_sleep=0.3)
+        self.send_key_down("w")
+        try:
+            self.sleep(1.5)
+        finally:
+            self.send_key_up("w")
+        if not self.find_interac():
+            self.send_key_down("d")
+            try:
+                self.wait_until(
+                    self.find_interac,
+                    time_out=6,
+                    raise_if_not_found=True,
+                )
+            finally:
+                self.send_key_up("d")
+        self.wait_until(
+            lambda: not self.is_in_team(),
+            pre_action=lambda: self.send_interac(handle_claim=False),
+            time_out=10,
+            raise_if_not_found=True,
+        )
+        matches = self.wait_ocr(
+            match=re.compile(r"进入瓦伦大陆|瓦伦大陆"),
+            time_out=15,
+            raise_if_not_found=True,
+        )
+        self.operate_click(matches[0], after_sleep=1)
+        self.wait_in_team(time_out=60, settle_time=1)
+        self.sleep(0.5)
+
+    def _teleport_to_red_dragon_castle_entrance(self):
+        self.wait_until(
+            lambda: self.find_one(Labels.map_zoom_in) or self.ocr(match=re.compile(r"赤龙古堡")),
+            time_out=20,
+            pre_action=lambda: self.send_key("m", interval=2),
+            raise_if_not_found=True,
+        )
+        self.sleep(1)
+        labels = self.wait_ocr(
+            match=re.compile(r"赤龙古堡"),
+            time_out=10,
+            raise_if_not_found=True,
+        )
+        px, py = self._find_red_dragon_castle_portal(self.frame, labels[0])
+        self.operate_click(px, py, after_sleep=0.5)
+        self.click_traval_button(raise_if_not_found=True)
+        self.wait_in_team(time_out=60, settle_time=1)
+        self.sleep(0.5)
+
+    @staticmethod
+    def _find_red_dragon_castle_portal(frame, label_box):
+        fh, fw = frame.shape[:2] if frame is not None else (0, 0)
+        fallback_x = round(label_box.x + label_box.width * 0.5 - label_box.width * 0.75)
+        fallback_y = round(label_box.y + label_box.height * 0.5 + label_box.height * 7.9)
+        if fw > 0 and fh > 0:
+            fallback_x = max(0, min(fw - 1, fallback_x))
+            fallback_y = max(0, min(fh - 1, fallback_y))
+            x1 = max(0, round(label_box.x - label_box.width * 1.0))
+            y1 = max(0, round(label_box.y + label_box.height * 3.0))
+            x2 = min(fw, round(label_box.x + label_box.width * 0.8))
+            y2 = min(fh, round(label_box.y + label_box.height * 12.0))
+            if x2 > x1 and y2 > y1:
+                roi = frame[y1:y2, x1:x2]
+                hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+                h, s, v = cv2.split(hsv)
+                mask = ((h >= 5) & (h <= 18) & (s >= 140) & (v >= 110)).astype(np.uint8) * 255
+                kernel_size = max(15, round(label_box.height * 0.8)) | 1
+                dilated = cv2.dilate(mask, np.ones((kernel_size, kernel_size), np.uint8))
+                num_labels, labels, _stats, _centroids = cv2.connectedComponentsWithStats(dilated)
+                min_raw = max(15, round(40 * (fh / 1440) ** 2))
+                best_id = 0
+                best_count = 0
+                for comp_id in range(1, num_labels):
+                    count = int(np.count_nonzero((labels == comp_id) & (mask > 0)))
+                    if count > best_count:
+                        best_count = count
+                        best_id = comp_id
+                if best_id > 0 and best_count >= min_raw:
+                    ys, xs = np.where((labels == best_id) & (mask > 0))
+                    return x1 + round(float(xs.mean())), y1 + round(float(ys.mean()))
+        return fallback_x, fallback_y
+
+    def _enter_red_dragon_castle(self):
+        self.middle_click(after_sleep=0.3)
+        self.send_key_down("w")
+        try:
+            found = self.wait_until(
+                self.find_interac,
+                time_out=8,
+                raise_if_not_found=False,
+            )
+        finally:
+            self.send_key_up("w")
+        if not found:
+            raise CannotFindException("未找到赤龙古堡入口交互提示")
+        self.wait_until(
+            lambda: not self.is_in_team(),
+            pre_action=lambda: self.send_interac(handle_claim=False),
+            time_out=10,
+            raise_if_not_found=True,
+        )
+        self.wait_in_team(time_out=60, settle_time=1)
+        self.sleep(0.5)
+
+    def _teleport_to_silken_alley_bonfire(self):
+        self.open_map(zoom=None)
+        pattern = re.compile(r"残丝长巷")
+        labels = self.ocr(match=pattern)
+        if not labels:
+            self.operate_click(0.050, 0.680, after_sleep=0.8)
+            labels = self.ocr(match=pattern)
+        if not labels:
+            self.swipe_relative(0.35, 0.35, 0.70, 0.70, duration=0.5, after_sleep=0.8)
+            labels = self.wait_ocr(match=pattern, time_out=5, raise_if_not_found=False)
+
+        target = None
+        if labels:
+            label = labels[0]
+            fh, fw = self.frame.shape[:2]
+            x1 = max(0, round(label.x - label.width * 3.0))
+            y1 = max(0, round(label.y - label.height * 8.0))
+            x2 = min(fw, round(label.x + label.width * 1.0))
+            y2 = min(fh, round(label.y + label.height * 1.5))
+            if x2 > x1 and y2 > y1:
+                search_box = Box(x=x1, y=y1, to_x=x2, to_y=y2, name="silken_alley_bonfires")
+                bonfires = self.find_feature(
+                    Labels.bonfire_teleport,
+                    box=search_box,
+                    threshold=0.7,
+                )
+                target = self._select_silken_alley_bonfire(self.frame, bonfires, label)
+
+        if target is None:
+            fallback_box = self.box_of_screen(0.05, 0.05, 0.60, 0.60)
+            bonfires = self.find_feature(
+                Labels.bonfire_teleport,
+                box=fallback_box,
+                threshold=0.7,
+            )
+            lit = [tp for tp in bonfires if self._is_lit_bonfire(self.frame, tp)]
+            if lit:
+                target = min(lit, key=lambda tp: tp.y)
+
+        if target is None:
+            raise CannotFindException("未找到赤龙古堡-残丝长巷篝火传送点")
+
+        self.operate_click(target, after_sleep=0.5)
+        self.click_traval_button(raise_if_not_found=True)
+        self.wait_in_team(time_out=60, settle_time=1)
+        self.sleep(0.5)
+
+    @staticmethod
+    def _is_lit_bonfire(frame, box) -> bool:
+        if frame is None:
+            return False
+        crop = box.crop_frame(frame)
+        if crop is None or crop.size == 0:
+            return False
+        _b, g, r = cv2.split(crop)
+        pink_px = int(np.count_nonzero((r > 170) & ((r.astype(np.int16) - g.astype(np.int16)) > 25)))
+        return (pink_px / (crop.shape[0] * crop.shape[1])) >= 0.05
+
+    @classmethod
+    def _select_silken_alley_bonfire(cls, frame, bonfires, label_box):
+        lit = [tp for tp in bonfires if cls._is_lit_bonfire(frame, tp)]
+        if not lit:
+            return None
+        above = [tp for tp in lit if tp.center()[1] < label_box.y]
+        candidates = above if above else lit
+        return min(candidates, key=lambda tp: tp.center_distance(label_box))
 
     def sleep_check(self):
         super().sleep_check()
