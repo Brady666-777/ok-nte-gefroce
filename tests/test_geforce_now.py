@@ -142,6 +142,7 @@ class TestCloudCompat(unittest.TestCase):
         self.assertEqual(self.browser["url"], "https://play.geforcenow.com/")
         self.assertIn("GeForce NOW", self.browser["nick"])
         self.assertEqual(self.browser["resolution"], (2560, 1440))
+        self.assertEqual(self.browser["capture"], "webrtc")
         self.assertEqual(self.browser["pointer_lock_mode"], "real")
         self.assertFalse(self.browser["fake_pointer_lock"])
 
@@ -149,6 +150,7 @@ class TestCloudCompat(unittest.TestCase):
         cloud_compat.apply_browser_settings(self.browser)
         self.assertEqual(self.browser["url"], "https://yh.wanmei.com/cloud/")
         self.assertEqual(self.browser["nick"], config["browser"]["nick"])
+        self.assertNotIn("capture", self.browser)
         self.assertNotIn("pointer_lock_mode", self.browser)
         self.assertNotIn("fake_pointer_lock", self.browser)
 
@@ -166,6 +168,7 @@ class TestCloudCompat(unittest.TestCase):
         self.settings["Cloud Platform"] = cloud_compat.PLATFORM_GFN
         self.assertTrue(cloud_compat.sync_browser_platform(self.browser, manager))
         self.assertEqual(self.browser["url"], "https://play.geforcenow.com/")
+        self.assertEqual(self.browser["capture"], "webrtc")
         self.assertEqual(self.browser["pointer_lock_mode"], "real")
         self.assertFalse(self.browser["fake_pointer_lock"])
         manager.update_browser_device.assert_called_once()
@@ -174,6 +177,7 @@ class TestCloudCompat(unittest.TestCase):
         self.settings["Cloud Platform"] = cloud_compat.PLATFORM_PW
         self.assertTrue(cloud_compat.sync_browser_platform(self.browser, manager))
         self.assertEqual(self.browser["url"], "https://yh.wanmei.com/cloud/")
+        self.assertNotIn("capture", self.browser)
         self.assertNotIn("pointer_lock_mode", self.browser)
         self.assertNotIn("fake_pointer_lock", self.browser)
         self.assertEqual(manager.update_browser_device.call_count, 2)

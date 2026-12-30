@@ -48,12 +48,15 @@ def cloud_game_lang(settings=None) -> str:
     return GAME_LANGUAGES.get(data.get("Cloud Game Language"), "zh_CN")
 
 
-def _apply_pointer_lock(browser, settings):
+def _apply_platform_settings(browser, settings):
     if is_geforce_now(settings):
-        # ok-script only reads fake_pointer_lock; keep real native Pointer Lock on GFN.
+        # Match ok-wuthering-waves: read decoded WebRTC frames directly so resize/fullscreen
+        # and browser chrome do not drop WGC frames. Keep native Pointer Lock on GFN.
+        browser["capture"] = "webrtc"
         browser["pointer_lock_mode"] = "real"
         browser["fake_pointer_lock"] = False
     else:
+        browser.pop("capture", None)
         browser.pop("pointer_lock_mode", None)
         browser.pop("fake_pointer_lock", None)
 
@@ -70,11 +73,11 @@ def apply_browser_settings(browser):
     resolution = RESOLUTIONS.get(settings.get("Screen Resolution"))
     if resolution:
         browser["resolution"] = resolution
-    _apply_pointer_lock(browser, settings)
+    _apply_platform_settings(browser, settings)
 
 
 def sync_browser_platform(browser=None, device_manager=None) -> bool:
-    """Keep browser URL/nick and pointer lock mode in sync when Cloud Platform changes."""
+    """Keep browser URL/nick, capture mode, and pointer lock in sync when platform changes."""
     settings = _settings()
     if browser is None:
         app_config = getattr(og, "config", None)
@@ -83,20 +86,26 @@ def sync_browser_platform(browser=None, device_manager=None) -> bool:
         return False
     platform_cfg = PLATFORMS[cloud_platform(settings)]
     want_gfn = is_geforce_now(settings)
-    lock_matches = (
-        browser.get("pointer_lock_mode") == "real" and browser.get("fake_pointer_lock") is False
+    mode_matches = (
+        browser.get("capture") == "webrtc"
+        and browser.get("pointer_lock_mode") == "real"
+        and browser.get("fake_pointer_lock") is False
         if want_gfn
-        else "pointer_lock_mode" not in browser and "fake_pointer_lock" not in browser
+        else (
+            "capture" not in browser
+            and "pointer_lock_mode" not in browser
+            and "fake_pointer_lock" not in browser
+        )
     )
     if (
         browser.get("url") == platform_cfg["url"]
         and browser.get("nick") == platform_cfg["nick"]
-        and lock_matches
+        and mode_matches
     ):
         return False
     browser["url"] = platform_cfg["url"]
     browser["nick"] = platform_cfg["nick"]
-    _apply_pointer_lock(browser, settings)
+    _apply_platform_settings(browser, settings)
     manager = (
         device_manager
         if device_manager is not None
