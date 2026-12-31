@@ -2154,3 +2154,9 @@ msgstr "初始瀏覽器顯示區域大小。重新啟動 ok-nte 後生效。"
 
 msgid "Hide the system cursor while the GeForce NOW stream is active."
 msgstr "在 GeForce NOW 串流啟用時隱藏系統游標。"
+
+msgid "自动前往目标地点"
+msgstr "自動前往目標地點"
+
+msgid "启动时从大世界经 F4 活动自动前往目标篝火后再开始循环(目前支持赤龙古堡-残丝长巷篝火)"
+msgstr "啟動時從大世界經 F4 活動自動前往目標篝火後再開始循環(目前支援赤龍古堡-殘絲長巷篝火)"

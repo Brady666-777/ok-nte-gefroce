@@ -1898,3 +1898,9 @@ msgstr "Tamanho inicial da área visível do navegador. Reinicie o ok-nte para a
 
 msgid "Hide the system cursor while the GeForce NOW stream is active."
 msgstr "Oculta o cursor do sistema enquanto a transmissão do GeForce NOW está ativa."
+
+msgid "自动前往目标地点"
+msgstr "Navegar automaticamente até o destino"
+
+msgid "启动时从大世界经 F4 活动自动前往目标篝火后再开始循环(目前支持赤龙古堡-残丝长巷篝火)"
+msgstr "Ao iniciar, vai automaticamente do mundo aberto via eventos F4 até a fogueira alvo antes de começar o ciclo (atualmente suporta Castelo do Dragão Vermelho - Fogueira do Beco da Seda)"

@@ -2155,3 +2155,9 @@ msgstr "Initial browser viewport size. Restart ok-nte to apply."
 
 msgid "Hide the system cursor while the GeForce NOW stream is active."
 msgstr "Hide the system cursor while the GeForce NOW stream is active."
+
+msgid "自动前往目标地点"
+msgstr "Auto Navigate to Target"
+
+msgid "启动时从大世界经 F4 活动自动前往目标篝火后再开始循环(目前支持赤龙古堡-残丝长巷篝火)"
+msgstr "Automatically travel from the overworld via F4 events to the target checkpoint before starting the loop (currently supports Red Dragon Castle - Silken Alley Checkpoint)"

@@ -2153,3 +2153,9 @@ msgstr "ブラウザ表示領域の初期サイズ。ok-nte の再起動後に�
 
 msgid "Hide the system cursor while the GeForce NOW stream is active."
 msgstr "GeForce NOW のストリームがアクティブな間、システムカーソルを非表示にします。"
+
+msgid "自动前往目标地点"
+msgstr "目的地へ自動移動"
+
+msgid "启动时从大世界经 F4 活动自动前往目标篝火后再开始循环(目前支持赤龙古堡-残丝长巷篝火)"
+msgstr "起動時にオープンワールドからF4イベント経由で目標の篝火へ自動移動してからループを開始します(現在は赤竜の古城-残糸の長巷の篝火に対応)"

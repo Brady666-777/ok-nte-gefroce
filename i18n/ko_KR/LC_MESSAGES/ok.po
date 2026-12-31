@@ -2153,3 +2153,9 @@ msgstr "초기 브라우저 뷰포트 크기입니다. ok-nte를 다시 시작�
 
 msgid "Hide the system cursor while the GeForce NOW stream is active."
 msgstr "GeForce NOW 스트림이 활성화된 동안 시스템 커서를 숨깁니다."
+
+msgid "自动前往目标地点"
+msgstr "목표 지점으로 자동 이동"
+
+msgid "启动时从大世界经 F4 活动自动前往目标篝火后再开始循环(目前支持赤龙古堡-残丝长巷篝火)"
+msgstr "시작 시 오픈월드에서 F4 이벤트를 통해 목표 모닥불로 자동 이동한 뒤 반복을 시작합니다(현재 적룡의 고성 - 잔사 장항 모닥불 지원)"
