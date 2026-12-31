@@ -3,6 +3,8 @@ import asyncio
 import threading
 import time
 
+import cv2
+
 from ok import Logger, TriggerTask, og
 from ok.device.interaction_methods.browser import BrowserInteraction
 from ok.task.exceptions import TaskDisabledException
@@ -25,13 +27,36 @@ GFN_RETRY_INTERVAL = 0.25
 GFN_FOCUS_RESUME_SETTLE = 0.15
 GFN_TRANSIENT_RETRIES = 3
 GFN_WAIT_LOG_INTERVAL = 5.0
+GFN_SESSION_END_GRACE = 3.0
+GFN_MIN_FRAME_WIDTH = 1920
+GFN_MIN_FRAME_HEIGHT = 1080
 
-GFN_POINTER_STATE_JS = """() => ({
+_GFN_LIVE_STREAM_EXPR = """(
+  Array.from(document.querySelectorAll('video')).some(
+    v => v.srcObject && typeof v.srcObject.getVideoTracks === 'function'
+         && v.srcObject.getVideoTracks().some(t => t.readyState === 'live')
+         && v.videoWidth > 0
+  ) || (window.__okPeerConnections || []).some(ref => {
+    const pc = ref && typeof ref.deref === 'function' ? ref.deref() : null;
+    if (!pc || pc.signalingState === 'closed' || typeof pc.getReceivers !== 'function') {
+      return false;
+    }
+    return pc.getReceivers().some(r => {
+      const t = r && r.track;
+      return t && t.kind === 'video' && t.readyState === 'live' && !t.muted;
+    });
+  })
+)"""
+
+GFN_STREAM_ACTIVE_JS = f"() => Boolean({_GFN_LIVE_STREAM_EXPR})"
+
+GFN_POINTER_STATE_JS = f"""() => ({{
   focused: document.hasFocus() && document.visibilityState === 'visible',
   locked: Boolean(document.pointerLockElement),
   inner: [window.innerWidth, window.innerHeight],
-  origin: performance.timeOrigin
-})"""
+  origin: performance.timeOrigin,
+  streamActive: Boolean({_GFN_LIVE_STREAM_EXPR})
+}})"""
 
 GFN_UNLOCK_JS = """() => {
   if (document.hasFocus() && document.pointerLockElement) document.exitPointerLock();
@@ -44,38 +69,35 @@ REMOVE_CURSOR_JS = """() => {
 
 # Hide system cursor only while a live WebRTC video track or pointer lock is active,
 # so the user keeps a visible cursor while logging in on play.geforcenow.com.
-SYNC_GFN_CURSOR_JS = """() => {
-  if (!document.documentElement) return false;
-  const active = Boolean(document.pointerLockElement) || Array.from(document.querySelectorAll('video')).some(
-    v => v.srcObject && typeof v.srcObject.getVideoTracks === 'function'
-         && v.srcObject.getVideoTracks().some(t => t.readyState === 'live')
-         && v.videoWidth > 0
-  );
-  if (!active) {
+SYNC_GFN_CURSOR_JS = f"""() => {{
+  if (!document.documentElement) return null;
+  const streamActive = Boolean({_GFN_LIVE_STREAM_EXPR});
+  const active = Boolean(document.pointerLockElement) || streamActive;
+  if (!active) {{
     window.__okNTECursor?.restore();
-    return true;
-  }
-  if (window.__okNTECursor) return true;
+    return streamActive;
+  }}
+  if (window.__okNTECursor) return streamActive;
   const style = document.createElement('style');
-  style.textContent = '* { cursor: none !important; }';
-  const install = () => {
-    if (!style.isConnected && document.documentElement) {
+  style.textContent = '* {{ cursor: none !important; }}';
+  const install = () => {{
+    if (!style.isConnected && document.documentElement) {{
       (document.head || document.documentElement).appendChild(style);
-    }
-  };
+    }}
+  }};
   install();
   const observer = new MutationObserver(install);
-  observer.observe(document, {childList: true, subtree: true});
-  const restore = () => {
+  observer.observe(document, {{childList: true, subtree: true}});
+  const restore = () => {{
     observer.disconnect();
     window.removeEventListener('pagehide', restore);
     style.remove();
     delete window.__okNTECursor;
-  };
+  }};
   window.addEventListener('pagehide', restore);
-  window.__okNTECursor = {style, restore};
-  return true;
-}"""
+  window.__okNTECursor = {{style, restore}};
+  return streamActive;
+}}"""
 
 
 def _enabled(key):
@@ -91,6 +113,88 @@ def _evaluate(capture, page, script):
     if not capture.loop.is_running():
         return False
     return capture.run_in_loop(evaluate())
+
+
+def _evaluate_result(capture, page, script):
+    async def evaluate():
+        if page.is_closed():
+            return None
+        return await page.evaluate(script)
+
+    if page is None or page.is_closed() or not capture.loop.is_running():
+        return None
+    return capture.run_in_loop(evaluate())
+
+
+class GfnSessionEndedError(RuntimeError):
+    """Input attempted while no GeForce NOW game stream is active."""
+
+
+def _pause_for_gfn_session_end():
+    executor = getattr(og, "executor", None)
+    if executor is not None:
+        disabled = set()
+        current_task = getattr(executor, "current_task", None)
+        if current_task is not None and not isinstance(current_task, TriggerTask):
+            disable = getattr(current_task, "disable", None)
+            if callable(disable):
+                disable()
+                disabled.add(id(current_task))
+        for task in getattr(executor, "onetime_tasks", None) or ():
+            if (
+                id(task) not in disabled
+                and getattr(task, "enabled", False)
+                and not isinstance(task, TriggerTask)
+            ):
+                disable = getattr(task, "disable", None)
+                if callable(disable):
+                    disable()
+                    disabled.add(id(task))
+        if not getattr(executor, "paused", False):
+            pause = getattr(executor, "pause", None)
+            if callable(pause):
+                pause()
+    try:
+        from ok.core.events import communicate
+
+        communicate.notification.emit(
+            "GeForce NOW session ended; paused automation", None, True, True, "start", None, None
+        )
+    except Exception:
+        pass
+
+
+def note_gfn_stream_state(capture, active: bool) -> bool:
+    """Track live GFN stream state and pause automation after grace when a session ends."""
+    if active:
+        if getattr(capture, "_gfn_session_ended", False):
+            logger.info("GeForce NOW game stream is active again; cleared session-ended state")
+        capture._gfn_stream_active = True
+        capture._gfn_stream_seen = True
+        capture._gfn_stream_lost_since = clock.UNSET
+        capture._gfn_session_ended = False
+        return False
+
+    capture._gfn_stream_active = False
+    if not getattr(capture, "_gfn_stream_seen", False):
+        return False
+    if getattr(capture, "_gfn_session_ended", False):
+        return True
+    lost_since = getattr(capture, "_gfn_stream_lost_since", clock.UNSET)
+    now = clock.now()
+    if not lost_since:
+        capture._gfn_stream_lost_since = now
+        logger.warning(
+            "GeForce NOW game stream lost; pausing input and waiting "
+            f"{GFN_SESSION_END_GRACE:.1f}s to confirm session end"
+        )
+        return False
+    if (now - lost_since) >= GFN_SESSION_END_GRACE:
+        capture._gfn_session_ended = True
+        logger.warning("GeForce NOW session ended; stopping input and pausing automation")
+        _pause_for_gfn_session_end()
+        return True
+    return False
 
 
 class _GfnFocusWaitError(RuntimeError):
@@ -115,7 +219,20 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
         self.max_transient_retries = max_transient_retries
         self.focus_wait_timeout = focus_wait_timeout
 
+    def _check_stream_state(self):
+        if getattr(self.capture, "_gfn_session_ended", False):
+            raise TaskDisabledException()
+        if getattr(self.capture, "_gfn_stream_active", None) is False:
+            if getattr(self.capture, "_gfn_stream_seen", False):
+                if note_gfn_stream_state(self.capture, False):
+                    raise TaskDisabledException()
+            else:
+                raise GfnSessionEndedError(
+                    "GFN game stream is not active; start the game on GeForce NOW first"
+                )
+
     def _check_can_continue(self):
+        self._check_stream_state()
         executor = getattr(og, "executor", None)
         if executor is not None:
             exit_event = getattr(executor, "exit_event", None)
@@ -163,12 +280,20 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
             started = clock.now()
         while True:
             self._check_can_continue()
-            if not self._is_executor_paused() and gfn_mouse.driver.foreground(self.capture.hwnd):
+            hwnd = gfn_mouse.sync_browser_hwnd(self.capture)
+            if (
+                not self._is_executor_paused()
+                and getattr(self.capture, "_gfn_stream_active", None) is not False
+                and gfn_mouse.driver.foreground(hwnd)
+            ):
                 if waited:
                     self._sleep_retry(GFN_FOCUS_RESUME_SETTLE)
                     self._check_can_continue()
-                    if self._is_executor_paused() or not gfn_mouse.driver.foreground(
-                        self.capture.hwnd
+                    hwnd = gfn_mouse.sync_browser_hwnd(self.capture)
+                    if (
+                        self._is_executor_paused()
+                        or getattr(self.capture, "_gfn_stream_active", None) is False
+                        or not gfn_mouse.driver.foreground(hwnd)
                     ):
                         continue
                     logger.info(
@@ -239,7 +364,9 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
             kind, exc = outcome
             if kind == "fatal":
                 raise exc
-            if kind == "focus" or not gfn_mouse.driver.foreground(self.capture.hwnd):
+            if kind == "focus" or not gfn_mouse.driver.foreground(
+                gfn_mouse.sync_browser_hwnd(self.capture)
+            ):
                 retried = True
                 transient_attempts = 0
                 now = clock.now()
@@ -274,6 +401,17 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
         if page is not self.capture.page or page.is_closed():
             raise RuntimeError("GFN page changed")
         state = await page.evaluate(GFN_POINTER_STATE_JS)
+        stream_active = state.get("streamActive")
+        if stream_active is True:
+            note_gfn_stream_state(self.capture, True)
+        elif stream_active is False:
+            if note_gfn_stream_state(self.capture, False):
+                raise TaskDisabledException()
+            if not getattr(self.capture, "_gfn_stream_seen", False):
+                raise GfnSessionEndedError(
+                    "GFN game stream is not active; start the game on GeForce NOW first"
+                )
+            raise _GfnFocusWaitError("GFN stream interrupted; waiting before stopping")
         if not state["focused"]:
             raise _GfnFocusWaitError("Focus the GFN game before sending mouse input")
         if previous is not None and (
@@ -282,9 +420,37 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
             raise _GfnTransientInputError("GFN page or viewport changed during mouse input")
         return state
 
+    def _clamp_viewport(self, state, x, y):
+        width, height = state["inner"]
+        return min(max(int(round(x)), 0), width - 1), min(max(int(round(y)), 0), height - 1)
+
     def _point(self, state, x, y):
         width, height = state["inner"]
         fw, fh = self.capture._size
+        rect = getattr(self.capture, "_gfn_content_rect", None)
+        if rect is not None:
+            vp = getattr(self.capture, "_gfn_content_viewport", None)
+            if (
+                vp is None
+                or abs(width - vp[0]) > 2
+                or abs(height - vp[1]) > 2
+            ):
+                raise _GfnTransientInputError("GFN frame is stale after resize")
+            cx, cy, cw, ch = rect
+            if (
+                cw <= 0
+                or ch <= 0
+                or cx < -2
+                or cy < -2
+                or cx + cw > width + 2
+                or cy + ch > height + 2
+            ):
+                raise _GfnTransientInputError("GFN frame is stale after resize")
+            if not (0 <= x < fw and 0 <= y < fh):
+                raise ValueError("GFN target outside captured viewport")
+            vx = cx + (x + 0.5) * cw / fw
+            vy = cy + (y + 0.5) * ch / fh
+            return min(max(int(vx), 0), width - 1), min(max(int(vy), 0), height - 1)
         if abs(width - fw) > 2 or abs(height - fh) > 2:
             raise _GfnTransientInputError("GFN frame is stale after resize")
         if not (0 <= x < fw and 0 <= y < fh):
@@ -328,7 +494,8 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
         return state
 
     async def _require_foreground(self):
-        if not gfn_mouse.driver.foreground(self.capture.hwnd):
+        hwnd = gfn_mouse.sync_browser_hwnd(self.capture)
+        if not gfn_mouse.driver.foreground(hwnd):
             raise _GfnFocusWaitError("GFN browser is not foreground")
 
     async def _acquire_lock_at(self, page, x, y):
@@ -467,7 +634,7 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
                     (drag.end_hover(p2[0], p2[1]), 0.03),
                 ):
                     for x, y in points:
-                        tx, ty = self._point(state, x, y)
+                        tx, ty = self._clamp_viewport(state, x, y)
                         if locked:
                             cur = await self._state(page, state)
                             if not cur["locked"]:
@@ -490,6 +657,187 @@ class GeForceNowBrowserInteraction(BrowserInteraction):
         self._run_pointer(act)
 
 
+def extract_gfn_webrtc_frame(
+    frame, content_rect, element_rect, viewport_size=None, offset=(0.0, 0.0)
+):
+    """Extract the visible WebRTC video region without letterbox/pillarbox black bars.
+
+    Returns (cropped_frame, mapped_rect, content_viewport) in CSS viewport pixels.
+    """
+    if frame is None or content_rect is None or element_rect is None:
+        return None, None, None
+    fh, fw = frame.shape[:2]
+    cx, cy, cw, ch = content_rect
+    ex, ey, ew, eh = element_rect
+    cx, cy = float(cx) + float(offset[0]), float(cy) + float(offset[1])
+    ex, ey = float(ex) + float(offset[0]), float(ey) + float(offset[1])
+    cw, ch, ew, eh = float(cw), float(ch), float(ew), float(eh)
+    if fw <= 0 or fh <= 0 or cw <= 0 or ch <= 0:
+        return None, None, None
+    if abs(ex) <= 1.0 and abs(ey) <= 1.0 and ew >= 640 and eh >= 360:
+        content_viewport = (int(round(ew)), int(round(eh)))
+    else:
+        content_viewport = tuple(viewport_size) if viewport_size is not None else None
+    left = max(cx, ex, 0.0)
+    top = max(cy, ey, 0.0)
+    right = min(cx + cw, ex + ew)
+    bottom = min(cy + ch, ey + eh)
+    if content_viewport is not None:
+        right = min(right, float(content_viewport[0]))
+        bottom = min(bottom, float(content_viewport[1]))
+    if right - left < 1.0 or bottom - top < 1.0:
+        return None, None, None
+    sx, sy = fw / cw, fh / ch
+    fx0 = max(0, int((left - cx) * sx))
+    fy0 = max(0, int((top - cy) * sy))
+    fx1 = min(fw, int(round((right - cx) * sx)))
+    fy1 = min(fh, int(round((bottom - cy) * sy)))
+    if fx1 <= fx0 or fy1 <= fy0:
+        return None, None, None
+    if (fx0, fy0, fx1, fy1) == (0, 0, fw, fh):
+        out = frame
+        mapped_rect = (cx, cy, cw, ch)
+    else:
+        out = frame[fy0:fy1, fx0:fx1]
+        mapped_rect = (cx + fx0 / sx, cy + fy0 / sy, (fx1 - fx0) / sx, (fy1 - fy0) / sy)
+    if out.shape[1] < GFN_MIN_FRAME_WIDTH or out.shape[0] < GFN_MIN_FRAME_HEIGHT:
+        scale = max(GFN_MIN_FRAME_WIDTH / out.shape[1], GFN_MIN_FRAME_HEIGHT / out.shape[0])
+        out = cv2.resize(
+            out,
+            (int(round(out.shape[1] * scale)), int(round(out.shape[0] * scale))),
+            interpolation=cv2.INTER_LINEAR,
+        )
+    return out, mapped_rect, content_viewport
+
+
+def install_gfn_webrtc_crop(capture):
+    """Wrap BrowserCaptureMethod._webrtc_frame to strip black bars on GeForce NOW."""
+    if not hasattr(capture, "_webrtc_frame") or getattr(capture, "_gfn_webrtc_wrapped", False):
+        return False
+    orig = capture._webrtc_frame
+    capture._gfn_orig_webrtc_frame = orig
+    capture._gfn_webrtc_wrapped = True
+    warned_ratios = set()
+    warned_low_res = set()
+
+    def clear_content_state():
+        capture._gfn_content_rect = None
+        capture._gfn_content_viewport = None
+        vp = getattr(capture, "_gfn_viewport_size", None)
+        if vp is not None and getattr(capture, "_size", None) != vp:
+            capture._size = vp
+
+    def webrtc_frame():
+        if not cloud_compat.is_geforce_now():
+            clear_content_state()
+            return orig()
+        from ok.device.capture_methods.browser import TAP_CHECK_INTERVAL, TAP_RETRY_AFTER_FAILURE
+        from ok.device.capture_methods.browser_webrtc import (
+            STATUS_ENDED,
+            WebRtcFrameReceiver,
+            parse_message,
+        )
+
+        if capture._webrtc is None:
+            capture._webrtc = WebRtcFrameReceiver()
+        now = clock.now()
+        if now >= capture._next_tap_check:
+            capture._next_tap_check = now + TAP_CHECK_INTERVAL
+            result, offset = capture._run_quietly(capture._install_tap_async()) or ("error", None)
+            if result != "ok":
+                if result == "ws-failed":
+                    logger.warning(
+                        "BrowserCaptureMethod page cannot connect to the WebRTC frame receiver; "
+                        f"retrying in {TAP_RETRY_AFTER_FAILURE}s"
+                    )
+                    capture._next_tap_check = now + TAP_RETRY_AFTER_FAILURE
+                capture._webrtc.disconnect()
+                clear_content_state()
+                return None
+            capture._tap_offset = offset
+        message = capture._webrtc.request()
+        if message is None:
+            clear_content_state()
+            return None
+        status, frame, content_rect, element_rect = parse_message(message)
+        if status == STATUS_ENDED:
+            note_gfn_stream_state(capture, False)
+            capture._webrtc.disconnect()
+            capture._next_tap_check = 0.0
+        if frame is None:
+            clear_content_state()
+            return None
+        raw_h, raw_w = frame.shape[:2]
+        if (
+            (raw_w < GFN_MIN_FRAME_WIDTH or raw_h < GFN_MIN_FRAME_HEIGHT)
+            and (raw_w, raw_h) not in warned_low_res
+        ):
+            warned_low_res.add((raw_w, raw_h))
+            logger.warning(
+                f"GFN video stream dropped to {raw_w}x{raw_h}; upscaling to >=1920x1080; "
+                "disable 'Adjust for poor network conditions' in GeForce NOW settings"
+            )
+        vp_fallback = getattr(capture, "_gfn_viewport_size", None) or getattr(capture, "_size", None)
+        out, mapped_rect, content_viewport = extract_gfn_webrtc_frame(
+            frame, content_rect, element_rect, vp_fallback, capture._tap_offset
+        )
+        if out is None:
+            clear_content_state()
+            return None
+        fh, fw = out.shape[:2]
+        note_gfn_stream_state(capture, True)
+        capture._gfn_content_rect = mapped_rect
+        capture._gfn_content_viewport = content_viewport
+        if getattr(capture, "_size", None) != (fw, fh):
+            capture._size = (fw, fh)
+            logger.info(
+                f"Updated GeForce NOW video frame size to {fw}x{fh} "
+                f"(content_rect={tuple(round(v, 1) for v in mapped_rect)}, "
+                f"viewport={content_viewport})"
+            )
+        if abs((fw / fh) - (16.0 / 9.0)) > 0.03 and (fw, fh) not in warned_ratios:
+            warned_ratios.add((fw, fh))
+            logger.warning(
+                f"GFN video stream aspect ratio is {fw}x{fh} (not 16:9); "
+                "set GeForce NOW streaming resolution to 2560x1440 or 1920x1080"
+            )
+        return out
+
+    capture._webrtc_frame = webrtc_frame
+    if hasattr(capture, "_start_browser_async") and not getattr(
+        capture, "_gfn_start_wrapped", False
+    ):
+        orig_start = capture._start_browser_async
+        capture._gfn_orig_start_browser_async = orig_start
+        capture._gfn_start_wrapped = True
+
+        async def start_browser_async():
+            capture._gfn_starting = True
+            try:
+                result = await orig_start()
+            finally:
+                capture._gfn_starting = False
+            gfn_mouse.sync_browser_hwnd(capture)
+            return result
+
+        capture._start_browser_async = start_browser_async
+    logger.info("Installed GeForce NOW WebRTC letterbox/pillarbox crop")
+    return True
+
+
+def _is_browser_ready(capture) -> bool:
+    if getattr(capture, "_gfn_starting", False):
+        return False
+    if (getattr(capture, "hwnd", 0) or 0) <= 0:
+        return False
+    if (
+        getattr(capture, "global_config", None) is not None
+        and getattr(capture, "_audio_mute", None) is None
+    ):
+        return False
+    return True
+
+
 def sync_gfn_interaction(manager=None):
     """Ensure GeForce NOW uses GeForceNowBrowserInteraction on the live device manager."""
     manager = manager if manager is not None else getattr(og, "device_manager", None)
@@ -500,11 +848,14 @@ def sync_gfn_interaction(manager=None):
     if not isinstance(interaction, BrowserInteraction) or capture is None:
         return False
     if cloud_compat.is_geforce_now():
+        install_gfn_webrtc_crop(capture)
         if not isinstance(interaction, GeForceNowBrowserInteraction):
             manager.interaction = GeForceNowBrowserInteraction(capture)
             logger.info("Switched browser interaction to GeForceNowBrowserInteraction")
             return True
     elif isinstance(interaction, GeForceNowBrowserInteraction):
+        capture._gfn_content_rect = None
+        capture._gfn_content_viewport = None
         manager.interaction = BrowserInteraction(capture)
         logger.info("Restored browser interaction to BrowserInteraction")
         return True
@@ -521,7 +872,9 @@ class CloudCursor:
     def _sync_gfn_viewport(self, capture, page):
         if not cloud_compat.is_geforce_now():
             return
-        hwnd = getattr(capture, "hwnd", 0)
+        if not _is_browser_ready(capture):
+            return
+        hwnd = gfn_mouse.sync_browser_hwnd(capture)
         if not isinstance(hwnd, int) or hwnd <= 0:
             return
         if page is None or page.is_closed() or not capture.loop.is_running():
@@ -550,16 +903,18 @@ class CloudCursor:
         ):
             w, h = int(round(size[0])), int(round(size[1]))
             old = getattr(capture, "_size", None)
-            if w >= 640 and h >= 360 and old != (w, h):
-                if (
-                    isinstance(old, (list, tuple))
-                    and len(old) == 2
-                    and abs(w - old[0]) <= 2
-                    and abs(h - old[1]) <= 2
-                ):
-                    return
-                capture._size = (w, h)
-                logger.info(f"Updated GeForce NOW viewport size to {w}x{h}")
+            if w >= 640 and h >= 360:
+                capture._gfn_viewport_size = (w, h)
+                if getattr(capture, "_gfn_content_rect", None) is None and old != (w, h):
+                    if (
+                        isinstance(old, (list, tuple))
+                        and len(old) == 2
+                        and abs(w - old[0]) <= 2
+                        and abs(h - old[1]) <= 2
+                    ):
+                        return
+                    capture._size = (w, h)
+                    logger.info(f"Updated GeForce NOW viewport size to {w}x{h}")
 
     def restore(self):
         if self.current and _evaluate(*self.current, REMOVE_CURSOR_JS):
@@ -580,17 +935,25 @@ class CloudCursor:
         )
         if is_browser_capture:
             self._sync_gfn_viewport(capture, capture.page)
-        enabled = (
+        is_gfn_page = (
             is_browser_capture
             and cloud_compat.is_geforce_now()
-            and _enabled(KEY_HIDE_CURSOR)
+            and capture.page is not None
+            and not capture.page.is_closed()
+            and capture.loop.is_running()
         )
+        enabled = is_gfn_page and _enabled(KEY_HIDE_CURSOR)
         page = capture.page if enabled else None
         if self.current and self.current != (capture, page):
             self.restore()
-        if page is not None and not page.is_closed() and capture.loop.is_running():
-            self.current = (capture, page)
-            _evaluate(capture, page, SYNC_GFN_CURSOR_JS)
+        if is_gfn_page:
+            if enabled:
+                self.current = (capture, page)
+                stream_active = _evaluate_result(capture, page, SYNC_GFN_CURSOR_JS)
+            else:
+                stream_active = _evaluate_result(capture, capture.page, GFN_STREAM_ACTIVE_JS)
+            if isinstance(stream_active, bool):
+                note_gfn_stream_state(capture, stream_active)
 
     def watch(self, exit_event):
         try:

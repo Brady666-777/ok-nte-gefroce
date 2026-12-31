@@ -5,7 +5,12 @@ import ctypes
 from contextlib import contextmanager
 from ctypes import wintypes
 
+import psutil
 import win32gui
+import win32process
+from ok import Logger
+
+logger = Logger.get_logger(__name__)
 
 
 class CloudInputError(RuntimeError):
@@ -129,10 +134,7 @@ class WindowsCloudInput:
             )
 
 
-def _viewport_rect(capture):
-    getter = getattr(capture, "get_viewport_rect", None)
-    if callable(getter):
-        return getter()
+def _viewport_rect_for_hwnd(hwnd):
     rects = []
 
     def collect(child_hwnd, _):
@@ -146,12 +148,84 @@ def _viewport_rect(capture):
                 rects.append((x, y, x + right - left, y + bottom - top))
         return True
 
-    win32gui.EnumChildWindows(capture.hwnd, collect, None)
+    win32gui.EnumChildWindows(hwnd, collect, None)
     return max(rects, key=lambda r: (r[2] - r[0]) * (r[3] - r[1]), default=None)
 
 
+def _viewport_rect(capture):
+    getter = getattr(capture, "get_viewport_rect", None)
+    if callable(getter):
+        return getter()
+    return _viewport_rect_for_hwnd(capture.hwnd)
+
+
+def _browser_process_pids(capture) -> set[int]:
+    proc = getattr(getattr(capture, "browser", None), "_process", None)
+    pid = getattr(proc, "pid", None)
+    if not isinstance(pid, int) or pid <= 0:
+        return set()
+    pids = {pid}
+    try:
+        for child in psutil.Process(pid).children(recursive=True):
+            pids.add(child.pid)
+    except Exception:
+        pass
+    return pids
+
+
+def resolve_browser_hwnd(capture) -> int:
+    current = getattr(capture, "hwnd", 0) or 0
+    pids = _browser_process_pids(capture)
+    if not pids:
+        return current
+    if current and win32gui.IsWindow(current):
+        _, cur_pid = win32process.GetWindowThreadProcessId(current)
+        if cur_pid in pids and win32gui.IsWindowVisible(current):
+            return current
+
+    candidates = []
+
+    def collect(hwnd, _):
+        if not win32gui.IsWindowVisible(hwnd):
+            return True
+        _, win_pid = win32process.GetWindowThreadProcessId(hwnd)
+        if win_pid not in pids:
+            return True
+        cls = win32gui.GetClassName(hwnd)
+        iconic = bool(win32gui.IsIconic(hwnd))
+        title = win32gui.GetWindowText(hwnd)
+        left, top, right, bottom = win32gui.GetClientRect(hwnd)
+        area = max(0, right - left) * max(0, bottom - top)
+        has_renderer = bool(not iconic and area > 0 and _viewport_rect_for_hwnd(hwnd))
+        is_chrome_win = cls == "Chrome_WidgetWin_1"
+        if has_renderer or (is_chrome_win and (area > 0 or iconic) and bool(title)):
+            score = (int(has_renderer), int(is_chrome_win), int(not iconic), area, int(bool(title)))
+            candidates.append((score, hwnd))
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    if not candidates:
+        return current
+    return max(candidates, key=lambda item: item[0])[1]
+
+
+def sync_browser_hwnd(capture) -> int:
+    resolved = resolve_browser_hwnd(capture)
+    old = getattr(capture, "hwnd", 0) or 0
+    if resolved and resolved != old:
+        capture.hwnd = resolved
+        try:
+            _, resolved_pid = win32process.GetWindowThreadProcessId(resolved)
+            if resolved_pid:
+                capture.exe_full_path = psutil.Process(resolved_pid).exe()
+        except Exception:
+            pass
+        logger.warning(f"Corrected GFN browser hwnd from {old} to {resolved}")
+    return getattr(capture, "hwnd", 0) or 0
+
+
 def screen_point(capture, size, target):
-    hwnd = capture.hwnd
+    hwnd = sync_browser_hwnd(capture)
     if not driver.foreground(hwnd):
         raise CloudInputError("GFN browser is not foreground")
     with driver.physical_pixels():

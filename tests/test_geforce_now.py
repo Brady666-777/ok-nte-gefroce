@@ -574,6 +574,66 @@ class TestCloudCursorViewport(unittest.TestCase):
             cursor._sync_gfn_viewport(capture, page)
             self.assertEqual(page._session.send.await_count, 1)
             self.assertEqual(capture._size, (1920, 1080))
+            self.assertEqual(capture._gfn_viewport_size, (1920, 1080))
+
+    def test_sync_gfn_viewport_does_not_clobber_active_content_size(self):
+        settings = {"Cloud Platform": cloud_compat.PLATFORM_GFN}
+        global_config = SimpleNamespace(get_config=lambda key: settings if key == "Cloud Game" else {})
+        page = _FakePage()
+        page.inner = [2560, 1600]
+        capture = _SyncCapture(page=page, hwnd=42, size=(2560, 1440))
+        capture._gfn_content_rect = (0.0, 80.0, 2560.0, 1440.0)
+        capture._gfn_content_viewport = (2560, 1600)
+        cursor = cloud_input.CloudCursor()
+
+        with patch.object(og, "global_config", global_config):
+            cursor._sync_gfn_viewport(capture, page)
+
+        self.assertEqual(capture._gfn_viewport_size, (2560, 1600))
+        self.assertEqual(capture._size, (2560, 1440))
+
+    def test_sync_gfn_viewport_waits_until_browser_launch_ready(self):
+        settings = {"Cloud Platform": cloud_compat.PLATFORM_GFN}
+        global_config = SimpleNamespace(get_config=lambda key: settings if key == "Cloud Game" else {})
+        page = _FakePage()
+        page.inner = [1896, 988]
+        cursor = cloud_input.CloudCursor()
+
+        with (
+            patch.object(og, "global_config", global_config),
+            patch.object(gfn_mouse, "sync_browser_hwnd") as sync_mock,
+        ):
+            # Case 1: hwnd not assigned yet
+            cap1 = _SyncCapture(page=page, hwnd=0, size=(1920, 1080))
+            cursor._sync_gfn_viewport(cap1, page)
+            sync_mock.assert_not_called()
+            self.assertEqual(cap1._size, (1920, 1080))
+            self.assertEqual(page._session.send.await_count, 0)
+
+            # Case 2: _start_browser_async in flight
+            cap2 = _SyncCapture(page=page, hwnd=42, size=(1920, 1080))
+            cap2._gfn_starting = True
+            cursor._sync_gfn_viewport(cap2, page)
+            sync_mock.assert_not_called()
+            self.assertEqual(cap2._size, (1920, 1080))
+            self.assertEqual(page._session.send.await_count, 0)
+
+            # Case 3: global_config set but _audio_mute not created yet (mid-_launch_browser_async)
+            cap3 = _SyncCapture(page=page, hwnd=42, size=(1920, 1080))
+            cap3.global_config = global_config
+            cap3._audio_mute = None
+            cursor._sync_gfn_viewport(cap3, page)
+            sync_mock.assert_not_called()
+            self.assertEqual(cap3._size, (1920, 1080))
+            self.assertEqual(page._session.send.await_count, 0)
+
+            # Ready: now clears override and updates size
+            cap3._audio_mute = object()
+            sync_mock.return_value = 42
+            cursor._sync_gfn_viewport(cap3, page)
+            sync_mock.assert_called_once_with(cap3)
+            self.assertEqual(page._session.send.await_count, 1)
+            self.assertEqual(cap3._size, (1896, 988))
 
 
 class TestTaskIntegration(unittest.TestCase):
@@ -751,6 +811,322 @@ class TestGfnCombatDetection(unittest.TestCase):
             patch.object(task_orange, "_is_geforce_now_stream", return_value=True),
         ):
             self.assertFalse(task_orange._find_red_health_bar())
+
+
+class TestGfnBrowserHwndResolution(unittest.TestCase):
+    def test_sync_browser_hwnd_replaces_wrong_process_window_with_launched_browser(self):
+        capture = _SyncCapture(hwnd=459098)
+        capture.browser = SimpleNamespace(_process=SimpleNamespace(pid=34792))
+
+        window_meta = {
+            459098: (9999, True, False, "Chrome_WidgetWin_1", "Release ok-nte GeForce NOW - Chrome", (0, 0, 1280, 720)),
+            1903500: (34792, True, False, "Chrome_WidgetWin_1", "GeForce NOW - Edge", (0, 0, 1920, 1080)),
+        }
+
+        def fake_enum_windows(cb, _):
+            for hwnd in window_meta:
+                cb(hwnd, None)
+
+        with (
+            patch.object(gfn_mouse.psutil, "Process") as mock_proc,
+            patch.object(gfn_mouse.win32gui, "IsWindow", return_value=True),
+            patch.object(
+                gfn_mouse.win32process,
+                "GetWindowThreadProcessId",
+                side_effect=lambda h: (1, window_meta[h][0]),
+            ),
+            patch.object(
+                gfn_mouse.win32gui,
+                "IsWindowVisible",
+                side_effect=lambda h: window_meta[h][1],
+            ),
+            patch.object(
+                gfn_mouse.win32gui,
+                "IsIconic",
+                side_effect=lambda h: window_meta[h][2],
+            ),
+            patch.object(
+                gfn_mouse.win32gui,
+                "GetClassName",
+                side_effect=lambda h: window_meta[h][3],
+            ),
+            patch.object(
+                gfn_mouse.win32gui,
+                "GetWindowText",
+                side_effect=lambda h: window_meta[h][4],
+            ),
+            patch.object(
+                gfn_mouse.win32gui,
+                "GetClientRect",
+                side_effect=lambda h: window_meta[h][5],
+            ),
+            patch.object(gfn_mouse.win32gui, "EnumWindows", side_effect=fake_enum_windows),
+            patch.object(
+                gfn_mouse,
+                "_viewport_rect_for_hwnd",
+                side_effect=lambda h: (0, 0, 1920, 1080) if h == 1903500 else None,
+            ),
+        ):
+            mock_proc.return_value.children.return_value = []
+            mock_proc.return_value.exe.return_value = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            resolved = gfn_mouse.sync_browser_hwnd(capture)
+
+        self.assertEqual(resolved, 1903500)
+        self.assertEqual(capture.hwnd, 1903500)
+        self.assertEqual(
+            capture.exe_full_path,
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        )
+
+    def test_sync_browser_hwnd_keeps_valid_owned_window_and_ignores_missing_process(self):
+        capture_no_proc = _SyncCapture(hwnd=1234)
+        self.assertEqual(gfn_mouse.sync_browser_hwnd(capture_no_proc), 1234)
+        self.assertEqual(capture_no_proc.hwnd, 1234)
+
+        capture = _SyncCapture(hwnd=1903500)
+        capture.browser = SimpleNamespace(_process=SimpleNamespace(pid=34792))
+        with (
+            patch.object(gfn_mouse.psutil, "Process") as mock_proc,
+            patch.object(gfn_mouse.win32gui, "IsWindow", return_value=True),
+            patch.object(gfn_mouse.win32gui, "IsWindowVisible", return_value=True),
+            patch.object(gfn_mouse.win32process, "GetWindowThreadProcessId", return_value=(1, 34792)),
+            patch.object(gfn_mouse.win32gui, "EnumWindows") as enum_mock,
+        ):
+            mock_proc.return_value.children.return_value = []
+            resolved = gfn_mouse.sync_browser_hwnd(capture)
+
+        self.assertEqual(resolved, 1903500)
+        self.assertEqual(capture.hwnd, 1903500)
+        enum_mock.assert_not_called()
+
+    def test_wait_for_foreground_corrects_mismatched_hwnd_and_resumes(self):
+        capture = _SyncCapture(hwnd=459098)
+        interaction = cloud_input.GeForceNowBrowserInteraction(capture)
+        driver = SimpleNamespace(foreground=lambda hwnd: hwnd == 1903500)
+
+        def fake_sync(cap):
+            cap.hwnd = 1903500
+            return 1903500
+
+        with (
+            patch.object(gfn_mouse, "driver", driver),
+            patch.object(gfn_mouse, "sync_browser_hwnd", side_effect=fake_sync) as sync_mock,
+            patch.object(interaction, "_check_can_continue"),
+            patch.object(interaction, "_is_executor_paused", return_value=False),
+        ):
+            waited, _, _ = interaction._wait_for_foreground()
+
+        self.assertFalse(waited)
+        self.assertEqual(capture.hwnd, 1903500)
+        sync_mock.assert_called_once_with(capture)
+
+
+class TestGfnWebRtcLetterboxCrop(unittest.TestCase):
+    def test_extract_gfn_webrtc_frame_letterbox_and_pillarbox(self):
+        frame_1440 = np.zeros((1440, 2560, 3), dtype=np.uint8)
+        out, rect, vp = cloud_input.extract_gfn_webrtc_frame(
+            frame_1440,
+            (0.0, 80.0, 2560.0, 1440.0),
+            (0.0, 0.0, 2560.0, 1600.0),
+        )
+        self.assertIs(out, frame_1440)
+        self.assertEqual(rect, (0.0, 80.0, 2560.0, 1440.0))
+        self.assertEqual(vp, (2560, 1600))
+
+        frame_1080 = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        out2, rect2, vp2 = cloud_input.extract_gfn_webrtc_frame(
+            frame_1080,
+            (70.0, 0.0, 1756.0, 988.0),
+            (0.0, 0.0, 1896.0, 988.0),
+        )
+        self.assertIs(out2, frame_1080)
+        self.assertEqual(rect2, (70.0, 0.0, 1756.0, 988.0))
+        self.assertEqual(vp2, (1896, 988))
+
+    def test_extract_gfn_webrtc_frame_upscales_720p_dip_to_1080p(self):
+        frame_720 = np.zeros((720, 1280, 3), dtype=np.uint8)
+        out, rect, vp = cloud_input.extract_gfn_webrtc_frame(
+            frame_720,
+            (0.0, 80.0, 2560.0, 1440.0),
+            (0.0, 0.0, 2560.0, 1600.0),
+        )
+        self.assertEqual(out.shape[:2], (1080, 1920))
+        self.assertEqual(rect, (0.0, 80.0, 2560.0, 1440.0))
+        self.assertEqual(vp, (2560, 1600))
+
+        capture = _SyncCapture(size=(1920, 1080))
+        capture._gfn_content_rect = rect
+        capture._gfn_content_viewport = vp
+        interaction = cloud_input.GeForceNowBrowserInteraction(capture)
+        pt = interaction._point({"inner": [2560, 1600]}, 960, 540)
+        self.assertEqual(pt, (1280, 800))
+
+    def test_click_swipe_and_resize_mismatch_with_letterbox_content_rect(self):
+        page = _FakePage(locked_initial=False, relock=True)
+        page.inner = [2560, 1600]
+        driver = _FakeDriver(on_first_left_up=page.on_lock_click)
+        capture = _SyncCapture(page=page, size=(2560, 1440))
+        capture._gfn_content_rect = (0.0, 80.0, 2560.0, 1440.0)
+        capture._gfn_content_viewport = (2560, 1600)
+        interaction = cloud_input.GeForceNowBrowserInteraction(capture, max_transient_retries=0)
+
+        with (
+            patch.object(gfn_mouse, "driver", driver),
+            patch.object(gfn_mouse, "screen_point", side_effect=lambda cap, size, pt: pt),
+            patch.object(cloud_input, "GFN_POST_MOVE_SETTLE", 0),
+            patch.object(cloud_input, "GFN_LOCK_CLICK_TIME", 0),
+            patch.object(cloud_input, "GFN_POST_LOCK_SETTLE", 0),
+            patch.object(cloud_input, "GFN_LOCK_POLL_INTERVAL", 0),
+            patch.object(cloud_input, "GFN_RETRY_INTERVAL", 0),
+        ):
+            interaction.click(135, 434)
+            self.assertEqual(driver.events[0], ("move_to", 135, 514))
+
+            page.locked = False
+            driver.events.clear()
+            driver._left_clicks = 0
+            interaction.swipe(100, 100, 220, 160, 100)
+            self.assertEqual(driver.events[0], ("move_to", 100, 180))
+            rel_moves = [
+                (dx, dy)
+                for kind, dx, dy in [e if len(e) == 3 else (e[0], 0, 0) for e in driver.events]
+                if kind == "move_relative"
+            ]
+            self.assertEqual(sum(dx for dx, _ in rel_moves), 120)
+            self.assertEqual(sum(dy for _, dy in rel_moves), 60)
+
+            page.inner = [1920, 1080]
+            with self.assertRaises(RuntimeError):
+                interaction.click(135, 434)
+
+
+class TestGfnSessionEndDetection(unittest.TestCase):
+    def test_session_end_after_grace_disables_onetime_and_pauses_then_resets_on_new_stream(self):
+        capture = _SyncCapture()
+        task = SimpleNamespace(enabled=True, disable=Mock(side_effect=lambda: setattr(task, "enabled", False)))
+        other_onetime = SimpleNamespace(enabled=False, disable=Mock())
+        executor = SimpleNamespace(
+            current_task=task,
+            onetime_tasks=[task, other_onetime],
+            paused=False,
+        )
+        executor.pause = Mock(side_effect=lambda: setattr(executor, "paused", True))
+        fake_now = [100.0]
+
+        with (
+            patch.object(og, "executor", executor),
+            patch.object(cloud_input.clock, "now", side_effect=lambda: fake_now[0]),
+            patch("ok.core.events.communicate.notification.emit") as notify_mock,
+        ):
+            self.assertFalse(cloud_input.note_gfn_stream_state(capture, True))
+            self.assertTrue(capture._gfn_stream_seen)
+            self.assertFalse(capture._gfn_session_ended)
+
+            self.assertFalse(cloud_input.note_gfn_stream_state(capture, False))
+            executor.pause.assert_not_called()
+            task.disable.assert_not_called()
+
+            fake_now[0] = 100.0 + cloud_input.GFN_SESSION_END_GRACE - 0.1
+            self.assertFalse(cloud_input.note_gfn_stream_state(capture, False))
+            executor.pause.assert_not_called()
+
+            fake_now[0] = 100.0 + cloud_input.GFN_SESSION_END_GRACE
+            self.assertTrue(cloud_input.note_gfn_stream_state(capture, False))
+            task.disable.assert_called_once()
+            other_onetime.disable.assert_not_called()
+            executor.pause.assert_called_once()
+            notify_mock.assert_called_once()
+
+            # Duplicate False calls stay ended without re-notifying or re-pausing.
+            self.assertTrue(cloud_input.note_gfn_stream_state(capture, False))
+            executor.pause.assert_called_once()
+            notify_mock.assert_called_once()
+
+            # Starting a new stream clears session-ended state.
+            self.assertFalse(cloud_input.note_gfn_stream_state(capture, True))
+            self.assertFalse(capture._gfn_session_ended)
+            self.assertTrue(capture._gfn_stream_active)
+
+    def test_session_end_preserves_trigger_task_enabled_and_pauses_executor(self):
+        capture = _SyncCapture()
+        trigger = object.__new__(TriggerTask)
+        trigger._enabled = True
+        trigger.disable = Mock()
+        executor = SimpleNamespace(current_task=trigger, onetime_tasks=[], paused=False)
+        executor.pause = Mock(side_effect=lambda: setattr(executor, "paused", True))
+        fake_now = [200.0]
+
+        with (
+            patch.object(og, "executor", executor),
+            patch.object(cloud_input.clock, "now", side_effect=lambda: fake_now[0]),
+            patch("ok.core.events.communicate.notification.emit") as notify_mock,
+        ):
+            self.assertFalse(cloud_input.note_gfn_stream_state(capture, True))
+            self.assertFalse(cloud_input.note_gfn_stream_state(capture, False))
+            fake_now[0] = 200.0 + cloud_input.GFN_SESSION_END_GRACE
+            self.assertTrue(cloud_input.note_gfn_stream_state(capture, False))
+
+        trigger.disable.assert_not_called()
+        self.assertTrue(trigger.enabled)
+        executor.pause.assert_called_once()
+        notify_mock.assert_called_once()
+
+    def test_interaction_blocks_mouse_and_key_when_stream_inactive_or_ended(self):
+        # Case 1: session already marked ended blocks both click and send_key immediately.
+        ended_capture = _SyncCapture(page=_FakePage())
+        ended_capture._gfn_session_ended = True
+        ended_driver = _FakeDriver()
+        ended_interaction = cloud_input.GeForceNowBrowserInteraction(ended_capture)
+        with patch.object(gfn_mouse, "driver", ended_driver):
+            with self.assertRaises(TaskDisabledException):
+                ended_interaction.click(100, 200)
+            with self.assertRaises(TaskDisabledException):
+                ended_interaction.send_key("f1")
+        self.assertEqual(ended_driver.events, [])
+
+        # Case 2: lobby page (streamActive=False, never seen active) raises GfnSessionEndedError.
+        lobby_page = _FakePage(
+            states=[{"focused": True, "locked": False, "inner": [1920, 1080], "origin": 1.0, "streamActive": False}]
+        )
+        lobby_capture = _SyncCapture(page=lobby_page)
+        lobby_driver = _FakeDriver()
+        lobby_interaction = cloud_input.GeForceNowBrowserInteraction(lobby_capture)
+        with patch.object(gfn_mouse, "driver", lobby_driver):
+            with self.assertRaises(cloud_input.GfnSessionEndedError):
+                lobby_interaction.click(100, 200)
+        self.assertEqual(lobby_driver.events, [])
+
+        # Case 3: active stream drops -> waits grace with zero input, pauses, raises TaskDisabledException.
+        drop_page = _FakePage(
+            states=[{"focused": True, "locked": False, "inner": [1920, 1080], "origin": 1.0, "streamActive": False}]
+        )
+        drop_capture = _SyncCapture(page=drop_page)
+        drop_capture._gfn_stream_seen = True
+        drop_capture._gfn_stream_active = True
+        drop_driver = _FakeDriver()
+        drop_interaction = cloud_input.GeForceNowBrowserInteraction(drop_capture)
+        onetime = SimpleNamespace(enabled=True, disable=Mock())
+        executor = SimpleNamespace(current_task=onetime, onetime_tasks=[onetime], paused=False)
+        executor.pause = Mock(side_effect=lambda: setattr(executor, "paused", True))
+        fake_now = [300.0]
+
+        def advance_time(_duration):
+            fake_now[0] += cloud_input.GFN_SESSION_END_GRACE
+
+        with (
+            patch.object(og, "executor", executor),
+            patch.object(gfn_mouse, "driver", drop_driver),
+            patch.object(cloud_input.clock, "now", side_effect=lambda: fake_now[0]),
+            patch.object(drop_interaction, "_sleep_retry", side_effect=advance_time),
+            patch("ok.core.events.communicate.notification.emit") as notify_mock,
+        ):
+            with self.assertRaises(TaskDisabledException):
+                drop_interaction.click(100, 200)
+
+        self.assertEqual(drop_driver.events, [])
+        onetime.disable.assert_called_once()
+        executor.pause.assert_called_once()
+        notify_mock.assert_called_once()
 
 
 if __name__ == "__main__":
